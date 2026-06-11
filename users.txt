@@ -10,3 +10,5 @@ alice:wonderland
 bob:builder
 admin:admin123
 ipg:cybersec2026
+bob:builder
+blue:colour
