@@ -1,0 +1,61 @@
+C-Cord · Fase 2: Distribuição de Tarefas / Phase 2: Task Distribution
+Grupo 03 · Criptologia Aplicada · Ano Letivo 2025/2026
+Participantes: José Faustino Da Cunha (Nº 1711423), Mehmet Yasir Balı (Nº 1711038), Ali Anıl Hazar (Nº 1711103), Edson Muandula (Nº 1707797).
+Distribuição de Tarefas - Fase 2 (Interação Baseada em Comandos)
+A Fase 2 do projeto C-Cord centra-se na interação baseada em comandos, com gestão de estado e persistência simples através de um fluxo de pedido-resposta. O modelo de sockets bloqueantes com um processo filho por cliente (fork) mantém-se igual ao da Fase 1, e sobre essa base acrescentam-se novos comandos. A fase é composta por quatro fichas (F5 a F8) e a equipa tem quatro elementos, pelo que cada elemento fica responsável por uma ficha.
+As quatro fichas
+F5 (Diretório de Utilizadores e Mensagens): o cliente pode pedir a lista de todos os utilizadores registados (LIST_ALL) e enviar uma mensagem para ficar guardada no servidor para outro utilizador, que a recebe apenas quando a pede explicitamente (CHECK_INBOX).
+F6 (Registo): cada cliente pode registar-se no sistema.
+F7 (Gestão de Administrador): depois de um novo utilizador se registar, precisa de ser aprovado pelo administrador antes de poder usar o sistema.
+F8 (Gestão de Administrador): implementação do papel de administrador. Com uma marca especial durante o login, o administrador pode enviar o comando DELETE_USER <nome>; o servidor altera a base de dados local e envia uma confirmação.
+Atribuição por elemento
+Elemento
+Papel
+Ficha e responsabilidade na Fase 2
+Ali Anıl Hazar
+Development
+F6 (Registo). Na Fase 1 foi responsável pelo F3 (autenticação); o registo é a escrita de novas contas no users.txt, continuação direta desse trabalho. Subsistema de contas e registo e o diagrama de sequência correspondente.
+Edson Muandula
+Development
+F5 (LIST_ALL, CHECK_INBOX e mensagens). Na Fase 1 foi responsável pelo F4 (comandos); os novos comandos entram no mesmo ciclo de comandos, acrescentando o armazenamento de mensagens (inbox).
+Faustino Cunha
+Team Manager
+F7 (Aprovação pelo administrador) e coordenação. Integração do fluxo registo-aprovação, relatório da Fase 2, atualização do cronograma (Gantt) e testes de integração.
+Mehmet Yasir Balı
+Account Manager
+F8 (Papel de administrador e DELETE_USER) e requisitos. Especificação de RF e RNF, atualização das maquetes (mockups) e modelo de dados (ficheiro de mensagens, ficheiro de contas pendentes, marca de administrador).
+Lógica da distribuição
+As fichas F7 e F8 estão classificadas no enunciado como Gestão de Administrador, pelo que as funcionalidades de gestão ficaram atribuídas aos dois papéis de gestão da equipa (Team Manager e Account Manager). Em particular, a eliminação de contas (F8) enquadra-se diretamente no papel de Account Manager, e a aprovação de novos utilizadores (F7) no papel de Team Manager. Os dois elementos de desenvolvimento dão continuidade ao trabalho da Fase 1: o registo é a continuação da autenticação e o diretório e as mensagens são a continuação dos comandos.
+Novos componentes técnicos
+A Fase 2 introduz persistência e estado: uma caixa de entrada por utilizador (ou um único ficheiro de mensagens), um ficheiro de contas pendentes de aprovação e uma marca de administrador no users.txt. Os novos comandos são LIST_ALL, envio de mensagem (por exemplo SEND <utilizador> <texto>), CHECK_INBOX, REGISTER e, para o administrador, APPROVE e DELETE_USER. A distinção do administrador é feita através de uma marca especial no momento do login.
+Pontos de coordenação
+Existem pontos de dependência entre fichas que exigem alinhamento. F6 e F7 partilham o formato do ficheiro de contas pendentes, porque o registo cria a conta pendente e o administrador aprova-a. F7 e F8 partilham a autenticação de administrador, ou seja a marca usada no login. F5 e F6 partilham o formato do ficheiro de utilizadores, porque o LIST_ALL lê os utilizadores que o registo produz.
+Task Distribution - Phase 2 (Command-Based Interaction)
+Phase 2 of the C-Cord project focuses on command-based interaction, with state management and basic persistence through a request-response flow. The blocking-socket model with one child process per client (fork) stays the same as in Phase 1, and new commands are added on top of that base. The phase has four fichas (F5 to F8) and the team has four members, so each member owns one ficha.
+The four fichas
+F5 (User Directory and Messaging): a client can request a list of all registered users (LIST_ALL) and send a message to be stored on the server for another user, who receives it only when they explicitly ask for it (CHECK_INBOX).
+F6 (Register): each client can register in the system.
+F7 (Admin Management): after a new user registers, they must be approved by the administrator before they can use the system.
+F8 (Admin Management): implementation of the administrator role. With a special flag during login, the administrator can send the DELETE_USER <name> command; the server updates the local database and sends a confirmation.
+Assignment by member
+Member
+Role
+Phase 2 ficha and responsibility
+Ali Anıl Hazar
+Development
+F6 (Register). In Phase 1 he owned F3 (authentication); registration is the writing of new accounts into users.txt, a direct continuation of that work. Account and registration subsystem and the matching sequence diagram.
+Edson Muandula
+Development
+F5 (LIST_ALL, CHECK_INBOX and messaging). In Phase 1 he owned F4 (commands); the new commands fit into the same command loop, adding message storage (inbox).
+Faustino Cunha
+Team Manager
+F7 (Administrator approval) and coordination. Integration of the register-approve flow, Phase 2 report, schedule (Gantt) update and integration tests.
+Mehmet Yasir Balı
+Account Manager
+F8 (Administrator role and DELETE_USER) and requirements. RF and RNF specification, updated mockups and data model (messages file, pending-accounts file, administrator flag).
+Distribution rationale
+Fichas F7 and F8 are classified in the project brief as Admin Management, so the management features were assigned to the team's two management roles (Team Manager and Account Manager). In particular, account deletion (F8) fits directly into the Account Manager role, and the approval of new users (F7) into the Team Manager role. The two development members continue their Phase 1 work: registration is the continuation of authentication, and the directory and messaging are the continuation of the commands.
+New technical components
+Phase 2 introduces persistence and state: a per-user inbox (or a single messages file), a file of accounts pending approval, and an administrator flag in users.txt. The new commands are LIST_ALL, message sending (for example SEND <user> <text>), CHECK_INBOX, REGISTER and, for the administrator, APPROVE and DELETE_USER. The administrator is distinguished by a special flag at login time.
+Coordination points
+There are dependency points between fichas that require alignment. F6 and F7 share the format of the pending-accounts file, because registration creates the pending account and the administrator approves it. F7 and F8 share administrator authentication, that is the flag used at login. F5 and F6 share the format of the users file, because LIST_ALL reads the users that registration produces.

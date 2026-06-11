@@ -1,0 +1,12 @@
+# C-Cord users database - Phase 1
+# Format:  username:password
+# Lines starting with # are ignored. Blank lines are ignored.
+#
+# Phase 1 stores passwords in clear text on purpose - this is the
+# baseline the project doc asks for and it is replaced by hashing
+# in Phase 4 of the project.
+
+alice:wonderland
+bob:builder
+admin:admin123
+ipg:cybersec2026
