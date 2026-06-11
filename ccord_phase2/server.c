@@ -284,12 +284,12 @@ void process_client(int client_fd)
 					if (temp) fclose(temp);
 					remove("messages.txt");
 					rename("messages_temp.txt", "messages.txt");
-					if (count == 0) strcpy(mbuf, "INBOX: No messages\n");
+					if (count == 0) strcpy(mbuf, "INBOX: No messages for you\n");
 					write(client_fd, mbuf, strlen(mbuf));
 				}
 			} else if (strncmp(buffer, "APPROVE ", 8) == 0) {
 				if (!is_admin) {
-					write(client_fd, "FAIL Admin only\n", 16);
+					write(client_fd, "FAIL: Only admin can approve users\n", 37);
 				} else {
 					char target[MAX_LINE];
 					if (sscanf(buffer + 8, "%255s", target) == 1) {
@@ -332,12 +332,12 @@ void process_client(int client_fd)
 							}
 						}
 					} else {
-						write(client_fd, "FAIL Usage: APPROVE <user>\n", 27);
+						write(client_fd, "FAIL: Only Admin can approve users\n", 37);
 					}
 				}
 			} else if (strncmp(buffer, "DELETE_USER ", 12) == 0) {
 				if (!is_admin) {
-					write(client_fd, "FAIL Admin only\n", 16);
+					write(client_fd, "FAIL: Only Admin can delete users\n", 16);
 				} else {
 					char target[MAX_LINE];
 					if (sscanf(buffer + 12, "%255s", target) == 1) {
@@ -374,18 +374,18 @@ void process_client(int client_fd)
 							remove(USERS_FILE);
 							rename("users_temp.txt", USERS_FILE);
 							if (found) {
-								write(client_fd, "OK User deleted\n", 16);
+								write(client_fd, "OK: The user has been deleted\n", 32);
 							} else {
-								write(client_fd, "FAIL User not found\n", 20);
+								write(client_fd, "FAIL: The user has not been deleted\n", 36);
 							}
 						}
 					} else {
-						write(client_fd, "FAIL Usage: DELETE_USER <user>\n", 31);
+						write(client_fd, "FAIL: Only Admin can delete users\n", 36);
 					}
 				}
 			} else if (strcmp(buffer, "QUIT") == 0) {
 				write(client_fd, "BYE\n", 4);
-				break;
+				break;	
 
 			} else if (buffer[0] == '\0') {
 				/* linha vazia: ignorar silenciosamente */
@@ -393,7 +393,7 @@ void process_client(int client_fd)
 
 			} else {
 				write(client_fd,
-					"ERR Unknown command (try ECHO, GET_INFO, QUIT)\n", 47);
+					"ERROR: Unknown command (try ECHO, GET_INFO, LIST_ALL, SEND, INBOX, QUIT)\n", 50);
 			}
 		}
 	}
