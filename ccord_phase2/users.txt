@@ -10,3 +10,4 @@ alice:wonderland
 admin:admin123
 ipg:cybersec2026
 blue:colour
+add:math

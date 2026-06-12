@@ -151,7 +151,7 @@ void process_client(int client_fd)
 						is_admin = 1;
 						strncpy(username, user, MAX_LINE - 1);
 						username[MAX_LINE - 1] = '\0';
-						snprintf(out, BUF_SIZE, "OK Welcome Admin, %s\n", username);
+						snprintf(out, BUF_SIZE, "OK: Welcome Admin, %s\n", username);
 						write(client_fd, out, strlen(out));
 						printf("[server] '%s' autenticado (ADMIN)\n", username);
 						fflush(stdout);
@@ -165,10 +165,10 @@ void process_client(int client_fd)
 						printf("[server] '%s' autenticado\n", username);
 						fflush(stdout);
 					} else {
-						write(client_fd, "FAIL Invalid credentials\n", 25);
+						write(client_fd, "FAIL: Invalid credentials\n", 25);
 					}
 				} else {
-					write(client_fd, "FAIL Usage: LOGIN <user> <pass>\n", 32);
+					write(client_fd, "FAIL: Usage: LOGIN <user> <pass>\n", 32);
 				}
 			} else if (strncmp(buffer, "REGISTER ", 9) == 0) {
 				char user[MAX_LINE], pass[MAX_LINE];
@@ -181,13 +181,13 @@ void process_client(int client_fd)
 						printf("[server] '%s' registado (pendente)\n", user);
 						fflush(stdout);
 					} else {
-						write(client_fd, "FAIL Internal error\n", 20);
+						write(client_fd, "FAIL: Internal error\n", 20);
 					}
 				} else {
-					write(client_fd, "FAIL Usage: REGISTER <user> <pass>\n", 35);
+					write(client_fd, "FAIL: Usage: REGISTER <user> <pass>\n", 35);
 				}
 			} else {
-				write(client_fd, "FAIL Not authenticated. LOGIN or REGISTER first.\n", 49);
+				write(client_fd, "FAIL: Not authenticated. LOGIN or REGISTER first.\n", 49);
 			}
 
 		} else {
@@ -239,12 +239,12 @@ void process_client(int client_fd)
 					if (f) {
 						fprintf(f, "%s:%s:%s\n", to_user, username, msg);
 						fclose(f);
-						write(client_fd, "OK Message sent\n", 16);
+						write(client_fd, "OK: Message sent\n", 16);
 					} else {
-						write(client_fd, "FAIL Internal error\n", 20);
+						write(client_fd, "FAIL: Internal error\n", 20);
 					}
 				} else {
-					write(client_fd, "FAIL Usage: SEND <user> <msg>\n", 30);
+					write(client_fd, "FAIL: Usage: SEND <user> <msg>\n", 30);
 				}
 			} else if (strcmp(buffer, "CHECK_INBOX") == 0) {
 				FILE *f = fopen("messages.txt", "r");
@@ -289,7 +289,7 @@ void process_client(int client_fd)
 				}
 			} else if (strncmp(buffer, "APPROVE ", 8) == 0) {
 				if (!is_admin) {
-					write(client_fd, "FAIL: Only admin can approve users\n", 37);
+					write(client_fd, "FAIL: Only admin can approve users\n", strlen("FAIL: Only admin can approve users\n"));
 				} else {
 					char target[MAX_LINE];
 					if (sscanf(buffer + 8, "%255s", target) == 1) {
@@ -326,24 +326,24 @@ void process_client(int client_fd)
 							remove("pending_users.txt");
 							rename("pending_temp.txt", "pending_users.txt");
 							if (found) {
-								write(client_fd, "OK User approved\n", 17);
+								write(client_fd, "OK: User approved\n", 17);
 							} else {
-								write(client_fd, "FAIL User not found in pending\n", 31);
+								write(client_fd, "FAIL: User not found in pending\n", 31);
 							}
 						}
 					} else {
-						write(client_fd, "FAIL: Only Admin can approve users\n", 37);
+						write(client_fd, "FAIL: Only Admin can approve users\n", strlen("FAIL: Only Admin can approve users\n"));
 					}
 				}
 			} else if (strncmp(buffer, "DELETE_USER ", 12) == 0) {
 				if (!is_admin) {
-					write(client_fd, "FAIL: Only Admin can delete users\n", 16);
+					write(client_fd, "FAIL: Only Admin can delete users\n", strlen("FAIL: Only Admin can delete users\n"));
 				} else {
 					char target[MAX_LINE];
 					if (sscanf(buffer + 12, "%255s", target) == 1) {
 						FILE *f = fopen(USERS_FILE, "r");
 						if (!f) {
-							write(client_fd, "FAIL Cannot open users file\n", 28);
+							write(client_fd, "FAIL: Cannot open users file\n", 28);
 						} else {
 							FILE *temp = fopen("users_temp.txt", "w");
 							char line[MAX_LINE];
@@ -374,13 +374,13 @@ void process_client(int client_fd)
 							remove(USERS_FILE);
 							rename("users_temp.txt", USERS_FILE);
 							if (found) {
-								write(client_fd, "OK: The user has been deleted\n", 32);
+								write(client_fd, "OK: The user has been deleted\n", strlen("OK: The user has been deleted\n"));
 							} else {
-								write(client_fd, "FAIL: The user has not been deleted\n", 36);
+								write(client_fd, "FAIL: The user has not been deleted\n", strlen("FAIL: The user has not been deleted\n"));
 							}
 						}
 					} else {
-						write(client_fd, "FAIL: Only Admin can delete users\n", 36);
+						write(client_fd, "FAIL: Only Admin can delete users\n", strlen("FAIL: Only Admin can delete users\n"));
 					}
 				}
 			} else if (strcmp(buffer, "QUIT") == 0) {
@@ -393,7 +393,8 @@ void process_client(int client_fd)
 
 			} else {
 				write(client_fd,
-					"ERROR: Unknown command (try ECHO, GET_INFO, LIST_ALL, SEND, INBOX, QUIT)\n", 50);
+					"ERROR: Unknown command (try ECHO, GET_INFO, LIST_ALL, SEND, INBOX, QUIT)\n",
+					strlen("ERROR: Unknown command (try ECHO, GET_INFO, LIST_ALL, SEND, INBOX, QUIT)\n"));
 			}
 		}
 	}

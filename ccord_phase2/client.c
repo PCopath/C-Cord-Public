@@ -75,26 +75,47 @@ int main(int argc, char *argv[]) {
 	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
 		erro("Connect");
 
-	printf("[client] ligado a %s:%d\n", endServer, port);
+	/* ---------- Banner ---------- */
+	printf("\n");
+	printf("  ================================================\n");
+	printf("       ____ ____              _                    \n");
+	printf("      / ___|___ \\  ___  _ __ | |_                 \n");
+	printf("     | |     __) |/ _ \\| '_ \\| __|                \n");
+	printf("     | |___ / __/| (_) | | | | |_                 \n");
+	printf("      \\____|_____|\\___/|_| |_|\\__|                \n");
+	printf("                                                   \n");
+	printf("         The C-Cord Network  (Fase 2)              \n");
+	printf("  ================================================\n");
+	printf("  Ligado a %s:%d\n", endServer, port);
+	printf("  ================================================\n\n");
 
 	/* ---------- F3: pedir credenciais e enviar LOGIN / REGISTER ---------- */
 	int auth_ok = 0;
 	while (!auth_ok) {
 		char choice[10];
-		printf("\n1. Login\n2. Create a new account\nEscolha: ");
+		printf("  [1] Iniciar Sessao\n");
+		printf("  [2] Criar Conta\n");
+		printf("  [0] Desligar\n");
+		printf("  C-cord > ");
 		fflush(stdout);
 		read_line(choice, sizeof(choice));
-		
+
+		if (strcmp(choice, "0") == 0) {
+			printf("  A desligar...\n");
+			close(fd);
+			exit(0);
+		}
+
 		if (strcmp(choice, "1") != 0 && strcmp(choice, "2") != 0) {
-			printf("Opcao invalida.\n");
+			printf("  Opcao invalida.\n\n");
 			continue;
 		}
 
-		printf("username: ");
+		printf("  username: ");
 		fflush(stdout);
 		read_line(user, sizeof(user));
 
-		printf("password: ");
+		printf("  password: ");
 		fflush(stdout);
 		read_line(pass, sizeof(pass));
 
@@ -107,13 +128,13 @@ int main(int argc, char *argv[]) {
 
 		n = read(fd, buf, BUF_SIZE - 1);
 		if (n <= 0) {
-			printf("[client] servidor fechou durante o login/registo\n");
+			printf("  [client] servidor fechou durante o registo\n");
 			close(fd);
 			exit(1);
 		}
 		buf[n] = '\0';
 		rtrim(buf);
-		printf("[server] %s\n", buf);
+		printf("  [server] %s\n\n", buf);
 
 		if (strncmp(buf, "OK", 2) == 0) {
 			if (strcmp(choice, "1") == 0) {
@@ -126,10 +147,20 @@ int main(int argc, char *argv[]) {
 	}
 
 	/* ---------- F4/F5/F7/F8: ciclo de comandos ---------- */
-	printf("\nComandos: echo <msg> | info | list | send <user> <msg> | inbox | approve <user> | delete <user> | quit\n");
+	printf("  ================================================\n");
+	printf("  Comandos disponiveis:\n");
+	printf("    echo <msg>       - Eco de uma mensagem\n");
+	printf("    info             - Informações do servidor\n");
+	printf("    list             - Listar utilizadores\n");
+	printf("    send <user> <msg>- Enviar mensagem\n");
+	printf("    inbox            - Ver caixa de entrada\n");
+	printf("    approve <user>   - Aprovar utilizador\n");
+	printf("    delete <user>    - Apagar utilizador\n");
+	printf("    quit             - Sair\n");
+	printf("  ================================================\n");
 	while (1) {
 		char line[BUF_SIZE];
-		printf("> ");
+		printf("  C-cord > ");
 		fflush(stdout);
 		read_line(line, sizeof(line));
 		if (line[0] == '\0') continue;
