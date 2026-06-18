@@ -18,6 +18,7 @@
 #define PENDING_FILE	"pending_users.txt"  /* F6/F7: accounts registered, awaiting approval */
 #define MESSAGES_FILE	"messages.txt"       /* F5: stored messages, one "to:from:text" per line */
 #define LOG_FILE	"auth.log"           /* append-only audit trail (AAA: Accounting)     */
+#define HISTORY_FILE	"messages_history.txt" /* admin-only permanent record of every SEND  */
 #define VERSION		"C-Cord v0.2 (Fase 2)"
 
 time_t server_start_time;
@@ -32,12 +33,14 @@ void cmd_send(int fd, char *args, char *from);
 void cmd_check_inbox(int fd, char *username);
 void cmd_approve(int fd, char *args, char *admin_name, int is_admin);
 void cmd_delete_user(int fd, char *args, char *admin_name, int is_admin);
+void cmd_history(int fd, char *admin_name, int is_admin);
 int  check_credentials(char *user, char *pass, int *is_admin);
 int  find_user_line(const char *path, const char *user, char *line_out);
 int  remove_user_line(const char *path, const char *user);
 void purge_messages_for(const char *user);
 int  count_lines(const char *path);
 void log_auth(const char *event, const char *user, const char *detail);
+void log_message(const char *to, const char *from, const char *text);
 void reply(int fd, const char *s);
 void rtrim(char *s);
 void erro(char *msg);
@@ -260,10 +263,13 @@ void handle_command(int fd, char *buffer, char *username, int is_admin)
 	} else if (strncmp(buffer, "DELETE_USER ", 12) == 0) {
 		cmd_delete_user(fd, buffer + 12, username, is_admin);
 
+	} else if (strcmp(buffer, "HISTORY") == 0) {
+		cmd_history(fd, username, is_admin);
+
 	} else {
 		reply(fd, "ERR Unknown command "
 		          "(ECHO | GET_INFO | LIST_ALL | SEND | CHECK_INBOX"
-		          " | APPROVE | DELETE_USER | QUIT)\n");
+		          " | APPROVE | DELETE_USER | HISTORY | QUIT)\n");
 	}
 }
 
@@ -342,6 +348,10 @@ void cmd_send(int fd, char *args, char *from)
 	 * of Phase 3 removes cross-process file races by design. */
 	fprintf(f, "%s:%s:%s\n", to, from, msg);
 	fclose(f);
+
+	/* messages.txt is consumed by CHECK_INBOX (deliver-once); also record
+	 * the message in the permanent, admin-only history (see log_message) */
+	log_message(to, from, msg);
 
 	snprintf(out, BUF_SIZE, "OK Message stored for '%s'.\n", to);
 	reply(fd, out);
@@ -683,6 +693,73 @@ void log_auth(const char *event, const char *user, const char *detail)
 	if (f == NULL) return;                  /* logging must never kill the server */
 	fprintf(f, "[%s] %-12s user=%-20s %s\n", ts, event, user, detail);
 	fclose(f);
+}
+
+/* Appends every delivered SEND to an append-only message history, exactly
+ * parallel to log_auth/auth.log. Because messages.txt is consumed by
+ * CHECK_INBOX (deliver-once), without this file there would be no lasting
+ * record at all; this gives the administrator the permanent history that
+ * the brief's "Administrative Control" section asks for. Same timestamp
+ * format as auth.log; append mode so it survives restarts. */
+void log_message(const char *to, const char *from, const char *text)
+{
+	FILE      *f;
+	time_t     now;
+	struct tm *tm_info;
+	char       ts[32];
+
+	now     = time(NULL);
+	tm_info = localtime(&now);
+	strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", tm_info);   /* ISO 8601 */
+
+	f = fopen(HISTORY_FILE, "a");
+	if (f == NULL) return;                  /* history is best-effort, never fatal */
+	fprintf(f, "[%s] %s -> %s: %s\n", ts, from, to, text);
+	fclose(f);
+}
+
+/* F8 extra: HISTORY (admin only) -- the administrator's read-only view of
+ * the message history recorded by log_message(). Unlike CHECK_INBOX it
+ * deletes nothing; it is an audit of who messaged whom. The reply is
+ * bounded to one client read (same rule as CHECK_INBOX): if the history
+ * is larger than fits, the entries that fit are shown and the true total
+ * is still reported, so the request-response protocol never desyncs. */
+void cmd_history(int fd, char *admin_name, int is_admin)
+{
+	FILE *f;
+	char  line[BUF_SIZE], body[BUF_SIZE], out[BUF_SIZE + 64];
+	int   total = 0, shown = 0;
+
+	if (!is_admin) {
+		reply(fd, "FAIL Admin privileges required.\n");
+		return;
+	}
+
+	f = fopen(HISTORY_FILE, "r");
+	if (f == NULL) {                        /* no file = nothing ever sent */
+		reply(fd, "HISTORY 0 message(s).\n");
+		return;
+	}
+
+	body[0] = '\0';
+	while (fgets(line, BUF_SIZE, f) != NULL) {
+		rtrim(line);
+		if (line[0] == '\0') continue;
+		total++;
+		/* keep header + body under one client read (header reserve = 48) */
+		if (strlen(body) + strlen(line) + 4 < BUF_SIZE - 48) {
+			strcat(body, "  ");
+			strcat(body, line);
+			strcat(body, "\n");
+			shown++;
+		}
+	}
+	fclose(f);
+
+	log_auth("HISTORY", admin_name, "");    /* account who viewed the history */
+	snprintf(out, sizeof(out), "HISTORY %d message(s) (showing %d):\n%s",
+	         total, shown, body);
+	reply(fd, out);
 }
 
 /* Single exit point for every protocol answer: strlen() computes the

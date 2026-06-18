@@ -131,6 +131,7 @@ int main(int argc, char *argv[]) {
 	if (is_admin) {
 		printf("    approve <user>    - Aprovar registo (admin)\n");
 		printf("    delete <user>     - Apagar utilizador (admin)\n");
+		printf("    history           - Historico de mensagens (admin)\n");
 	}
 	printf("    quit              - Sair\n");
 	printf("  ================================================\n");
@@ -160,6 +161,8 @@ int main(int argc, char *argv[]) {
 			snprintf(out, BUF_SIZE, "APPROVE %s\n", line + 8);
 		else if (strncmp(line, "delete ", 7) == 0)
 			snprintf(out, BUF_SIZE, "DELETE_USER %s\n", line + 7);
+		else if (strcmp(line, "history") == 0)
+			snprintf(out, BUF_SIZE, "HISTORY\n");
 		else if (strcmp(line, "quit") == 0 || strcmp(line, "exit") == 0)
 			snprintf(out, BUF_SIZE, "QUIT\n");
 		else
