@@ -63,6 +63,7 @@ void handle_line(int slot, char *line);
 void cmd_crypto_config(struct client *c);
 void cmd_set_cipher(struct client *c, char *arg);
 void cmd_rsa_demo(struct client *c, char *text);
+void cmd_who(struct client *c);
 int  handle_login(int fd, char *args, char *username_out, int *is_admin);
 void handle_register(int fd, char *args);
 void handle_command(int fd, char *buffer, char *username, int is_admin);
@@ -310,9 +311,12 @@ void channel_push(const char *channel, const char *line, int except_fd)
  * <channel> a real filter so a message reaches only that channel. */
 void broadcast(const char *channel, const char *from, const char *text, int except_fd)
 {
-	char out[BUF_SIZE];
+	char       out[BUF_SIZE], ts[16];
+	time_t     now = time(NULL);
+	struct tm *tm_info = localtime(&now);
 
-	snprintf(out, sizeof(out), "[%s] %s: %s\n", channel, from, text);
+	strftime(ts, sizeof(ts), "%H:%M:%S", tm_info);   /* F15: timestamp */
+	snprintf(out, sizeof(out), "[%s] [%s] %s: %s\n", ts, channel, from, text);
 	channel_push(channel, out, except_fd);
 }
 
@@ -469,6 +473,28 @@ void cmd_rsa_demo(struct client *c, char *text)
 	reply(c->fd, out);
 }
 
+/* F15: WHO -- list everyone currently in the caller's channel (admins marked).
+ * A quick "who's here" for the live chat. */
+void cmd_who(struct client *c)
+{
+	char out[BUF_SIZE], piece[MAX_LINE + 8];
+	int  i, count = 0;
+
+	snprintf(out, sizeof(out), "WHO %s:", c->channel);
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		if (clients[i].fd >= 0 && clients[i].authenticated &&
+		    strcmp(clients[i].channel, c->channel) == 0) {
+			snprintf(piece, sizeof(piece), " %s%s", clients[i].user,
+			         clients[i].is_admin ? "(admin)" : "");
+			if (strlen(out) + strlen(piece) + 2 < BUF_SIZE) strcat(out, piece);
+			count++;
+		}
+	}
+	if (count == 0) strcat(out, " (vazio)");
+	strcat(out, "\n");
+	reply(c->fd, out);
+}
+
 /* Accumulates raw bytes for one client and dispatches every complete,
  * '\n'-terminated command it can find. With select() a single recv() may
  * carry half a line, exactly one, or several at once -- this per-client
@@ -595,6 +621,10 @@ void handle_line(int slot, char *line)
 	}
 	if (strncmp(line, "RSA_DEMO ", 9) == 0) {
 		cmd_rsa_demo(c, line + 9);
+		return;
+	}
+	if (strcmp(line, "WHO") == 0) {
+		cmd_who(c);
 		return;
 	}
 

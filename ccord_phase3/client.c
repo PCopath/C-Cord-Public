@@ -32,6 +32,7 @@ int  in_len = 0;
 unsigned char sess_key    = 0;
 int           sess_ready  = 0;
 int           sess_cipher = 0;   /* symmetric method from the handshake (0=Caesar) */
+int           debug_mode  = 0;   /* F15: /debug prints raw ciphertext frames in hex */
 unsigned char sock_buf[BUF_SIZE * 3];
 int           sock_len = 0;
 
@@ -205,6 +206,8 @@ int main(int argc, char *argv[]) {
 	printf("    /join #canal      - Entrar/trocar de canal (F10)\n");
 	printf("    /channels         - Listar canais ativos (F10)\n");
 	printf("    /rsa <texto>      - Demonstrar Toy RSA (F13)\n");
+	printf("    /who              - Quem esta no canal (F15)\n");
+	printf("    /debug            - Ver trafego cifrado em hex (F15)\n");
 	printf("    <texto>           - Falar no canal em tempo real (F9)\n");
 	printf("    quit              - Sair\n");
 	printf("  ================================================\n");
@@ -229,6 +232,13 @@ int main(int argc, char *argv[]) {
 		while (stdin_pop_line(line, sizeof(line))) {
 			if (line[0] == '\0') {
 				printf("  C-cord > ");
+				fflush(stdout);
+				continue;
+			}
+			if (strcmp(line, "/debug") == 0) {       /* F15: client-local toggle */
+				debug_mode = !debug_mode;
+				printf("  [client] modo debug %s\n  C-cord > ",
+				       debug_mode ? "LIGADO (ve trafego cifrado)" : "desligado");
 				fflush(stdout);
 				continue;
 			}
@@ -259,18 +269,29 @@ int main(int argc, char *argv[]) {
 			/* one read may carry several frames (or part of one): decode every
 			 * complete frame and print each decrypted message */
 			for (;;) {
+				/* F15 debug: print the raw ciphertext bytes of the next whole
+				 * frame (length header + encrypted block) before decrypting */
+				if (debug_mode && sock_len >= 2) {
+					int flen = (sock_buf[0] << 8) | sock_buf[1];
+					if (sock_len >= 2 + flen) {
+						int k;
+						printf("\r  \033[33m[wire]\033[0m ");
+						for (k = 0; k < 2 + flen; k++) printf("%02x", sock_buf[k]);
+						printf("\n");
+					}
+				}
 				m = frame_take(sock_buf, &sock_len, (unsigned char *)plain,
 				               (int)sizeof(plain) - 1, sess_key, sess_cipher);
 				if (m == -1) break;             /* wait for more bytes */
 				if (m == -2) {                  /* integrity failure: warn, skip */
-					printf("\r  [client] integridade falhou; mensagem rejeitada\n  C-cord > ");
+					printf("\r  \033[31m[client] integridade falhou; rejeitada\033[0m\n  C-cord > ");
 					fflush(stdout);
 					continue;
 				}
 				plain[m] = '\0';
 				rtrim(plain);
-				/* '\r' wipes the prompt, then we redraw it under the message */
-				printf("\r  [server] %s\n  C-cord > ", plain);
+				/* '\r' wipes the prompt; cyan [server] prefix (F15 colour) */
+				printf("\r  \033[36m[server]\033[0m %s\n  C-cord > ", plain);
 				fflush(stdout);
 				if (strncmp(plain, "BYE", 3) == 0) { bye = 1; break; }
 			}
@@ -386,6 +407,8 @@ void send_user_line(int fd, char *line)
 		snprintf(out, BUF_SIZE, "SET_CIPHER %s\n", line + 11);
 	else if (strncmp(line, "/rsa ", 5) == 0)
 		snprintf(out, BUF_SIZE, "RSA_DEMO %s\n", line + 5);
+	else if (strcmp(line, "/who") == 0)
+		snprintf(out, BUF_SIZE, "WHO\n");
 	else if (strcmp(line, "quit") == 0 || strcmp(line, "exit") == 0)
 		snprintf(out, BUF_SIZE, "QUIT\n");
 	else
