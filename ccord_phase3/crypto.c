@@ -79,7 +79,7 @@ unsigned char dh_derive_key(unsigned long long shared)
  * The length counts the encrypted block (payload + MAC). The MAC (F13) lets the
  * receiver detect tampering. Returns the whole frame length, or -1 on overflow. */
 int frame_build(unsigned char *out, int outmax,
-                const unsigned char *payload, int plen, unsigned char key)
+                const unsigned char *payload, int plen, unsigned char key, int method)
 {
 	int total = plen + 2;                         /* payload + 2-byte MAC */
 	unsigned short mac;
@@ -93,7 +93,10 @@ int frame_build(unsigned char *out, int outmax,
 	memcpy(out + 2, payload, plen);
 	out[2 + plen]     = (unsigned char)(mac >> 8);
 	out[2 + plen + 1] = (unsigned char)(mac & 0xFF);
-	caesar_encrypt(out + 2, total, key);          /* encrypt payload+MAC together */
+	if (method == CIPHER_XOR)                     /* encrypt payload+MAC together */
+		xor_crypt(out + 2, total, key);
+	else
+		caesar_encrypt(out + 2, total, key);
 	return total + 2;
 }
 
@@ -103,7 +106,7 @@ int frame_build(unsigned char *out, int outmax,
  *   -2  the frame arrived but its MAC does not match (tampered / wrong key) --
  *       the frame is still consumed so the stream stays in sync. */
 int frame_take(unsigned char *buf, int *buflen,
-               unsigned char *out, int outmax, unsigned char key)
+               unsigned char *out, int outmax, unsigned char key, int method)
 {
 	int len, total, plen;
 	unsigned short got, want;
@@ -115,7 +118,10 @@ int frame_take(unsigned char *buf, int *buflen,
 		return -1;
 
 	memcpy(out, buf + 2, len);
-	caesar_decrypt(out, len, key);
+	if (method == CIPHER_XOR)
+		xor_crypt(out, len, key);
+	else
+		caesar_decrypt(out, len, key);
 	memmove(buf, buf + total, *buflen - total);  /* consume the frame regardless */
 	*buflen -= total;
 

@@ -11,6 +11,10 @@
 #ifndef CRYPTO_H
 #define CRYPTO_H
 
+/* Active symmetric cipher selector (F13/F14) -- chosen per session. */
+#define CIPHER_CAESAR 0
+#define CIPHER_XOR    1
+
 /* Modular exponentiation: (base^exp) mod mod, by square-and-multiply so it
  * stays O(log exp) and never overflows while mod < 2^32 (each intermediate
  * product fits in 64 bits). Shared by Diffie-Hellman (F12) and Toy RSA (F13). */
@@ -46,14 +50,14 @@ unsigned char      dh_derive_key(unsigned long long shared);
  * 2-byte length into <out> (capacity outmax). Returns the total frame length
  * (plen + 2), or -1 if it would overflow <out> or plen > 65535. */
 int frame_build(unsigned char *out, int outmax,
-                const unsigned char *payload, int plen, unsigned char key);
+                const unsigned char *payload, int plen, unsigned char key, int method);
 
 /* RECEIVE side: if <buf> (*buflen valid bytes) holds at least one whole frame,
  * Caesar-decrypt its payload into <out> (capacity outmax), drop that frame
  * from the front of <buf> (updating *buflen), and return the payload length.
  * If no complete frame is buffered yet, return -1 and leave <buf> untouched. */
 int frame_take(unsigned char *buf, int *buflen,
-               unsigned char *out, int outmax, unsigned char key);
+               unsigned char *out, int outmax, unsigned char key, int method);
 
 /* ---- F13: second symmetric cipher, asymmetric cipher, integrity ---- */
 

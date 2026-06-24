@@ -40,11 +40,13 @@ struct client {
 	char inbuf[BUF_SIZE * 2]; /* per-client byte buffer to reassemble lines   */
 	int  inlen;               /* number of valid bytes currently in inbuf     */
 	int  crypto_ready;        /* 0 during the DH handshake, 1 once key is set */
-	unsigned char key;        /* F11 Caesar key, derived from the DH secret   */
+	unsigned char key;        /* F11/F13 symmetric key, derived from DH       */
+	int  cipher;              /* F13 active symmetric method for this session */
 	unsigned long long dh_secret; /* this side's DH private exponent (F12)    */
 };
 
 struct client clients[MAX_CLIENTS];
+int active_cipher = CIPHER_CAESAR;   /* F14: the cipher new sessions negotiate */
 
 int  add_client(int fd);
 void remove_client(int slot);
@@ -58,6 +60,9 @@ void cmd_join(struct client *c, char *arg);
 void cmd_list_channels(struct client *c);
 void feed_client(int slot, const char *data, int len);
 void handle_line(int slot, char *line);
+void cmd_crypto_config(struct client *c);
+void cmd_set_cipher(struct client *c, char *arg);
+void cmd_rsa_demo(struct client *c, char *text);
 int  handle_login(int fd, char *args, char *username_out, int *is_admin);
 void handle_register(int fd, char *args);
 void handle_command(int fd, char *buffer, char *username, int is_admin);
@@ -208,6 +213,7 @@ int add_client(int fd)
 			clients[i].inbuf[0]      = '\0';
 			clients[i].crypto_ready  = 0;
 			clients[i].key           = 0;
+			clients[i].cipher        = active_cipher;
 			clients[i].dh_secret     = 0;
 			return i;
 		}
@@ -230,6 +236,7 @@ void remove_client(int slot)
 	clients[slot].inbuf[0]      = '\0';
 	clients[slot].crypto_ready  = 0;
 	clients[slot].key           = 0;
+	clients[slot].cipher        = CIPHER_CAESAR;
 	clients[slot].dh_secret     = 0;
 }
 
@@ -259,7 +266,7 @@ void send_dh_greeting(int slot)
 	c->dh_secret = 2 + (r % (p - 3));
 	pub = dh_public(c->dh_secret);
 
-	snprintf(line, sizeof(line), "DH %llu %llu %llu\n", p, g, pub);
+	snprintf(line, sizeof(line), "DH %llu %llu %llu %d\n", p, g, pub, c->cipher);
 	write(c->fd, line, strlen(line));        /* clear: the key does not exist yet */
 }
 
@@ -386,6 +393,82 @@ void cmd_list_channels(struct client *c)
 	reply(c->fd, out);
 }
 
+/* F14: CRYPTO_CONFIG (admin) -- report every crypto parameter in one line: the
+ * server-wide active cipher, THIS session's cipher, the DH group, the Toy RSA
+ * keypair, the MAC method and the framing. This is the manager's "consult all
+ * configuration parameters". */
+void cmd_crypto_config(struct client *c)
+{
+	char out[BUF_SIZE];
+
+	if (!c->is_admin) {
+		reply(c->fd, "FAIL Admin privileges required.\n");
+		return;
+	}
+	snprintf(out, sizeof(out),
+	    "CONFIG active_symmetric=%s session_symmetric=%s | DH p=%llu g=%llu | "
+	    "RSA e=%llu n=%llu d=%llu | MAC=FNV-1a-16(keyed) | framing=length-prefixed\n",
+	    active_cipher == CIPHER_XOR ? "XOR-keystream" : "Caesar",
+	    c->cipher == CIPHER_XOR ? "XOR-keystream" : "Caesar",
+	    dh_modulus(), dh_generator(), rsa_e(), rsa_n(), rsa_d());
+	reply(c->fd, out);
+}
+
+/* F14: SET_CIPHER <caesar|xor> (admin) -- choose the symmetric method NEW
+ * sessions negotiate at their handshake ("configure the cryptographic methods
+ * used"). Existing sessions keep the cipher they already agreed on, so live
+ * connections never desynchronise. */
+void cmd_set_cipher(struct client *c, char *arg)
+{
+	char method[32];
+
+	if (!c->is_admin) {
+		reply(c->fd, "FAIL Admin privileges required.\n");
+		return;
+	}
+	if (sscanf(arg, "%31s", method) != 1) {
+		reply(c->fd, "FAIL Usage: SET_CIPHER <caesar|xor>\n");
+		return;
+	}
+	if (strcmp(method, "caesar") == 0) {
+		active_cipher = CIPHER_CAESAR;
+		reply(c->fd, "OK New sessions will use Caesar.\n");
+	} else if (strcmp(method, "xor") == 0) {
+		active_cipher = CIPHER_XOR;
+		reply(c->fd, "OK New sessions will use XOR-keystream.\n");
+	} else {
+		reply(c->fd, "FAIL Unknown cipher (caesar | xor).\n");
+	}
+}
+
+/* F13: RSA_DEMO <text> -- show the asymmetric method per character: the public
+ * key (e,n) turns each byte into a number, the private key (d) recovers it.
+ * Bounded to one client read. */
+void cmd_rsa_demo(struct client *c, char *text)
+{
+	char out[BUF_SIZE], piece[32];
+	int  i, len = (int)strlen(text);
+
+	if (len == 0) {
+		reply(c->fd, "FAIL Usage: RSA_DEMO <text>\n");
+		return;
+	}
+	if (len > 32) len = 32;          /* keep the reply within one read */
+	snprintf(out, sizeof(out), "RSA cipher (e=%llu,n=%llu):", rsa_e(), rsa_n());
+	for (i = 0; i < len; i++) {
+		snprintf(piece, sizeof(piece), " %llu", rsa_encrypt_char((unsigned char)text[i]));
+		if (strlen(out) + strlen(piece) + 16 < BUF_SIZE) strcat(out, piece);
+	}
+	strcat(out, " -> decrypt: \"");
+	for (i = 0; i < len; i++) {
+		unsigned long long ct = rsa_encrypt_char((unsigned char)text[i]);
+		snprintf(piece, sizeof(piece), "%c", (int)rsa_decrypt_char(ct));
+		if (strlen(out) + 4 < BUF_SIZE) strcat(out, piece);
+	}
+	strcat(out, "\"\n");
+	reply(c->fd, out);
+}
+
 /* Accumulates raw bytes for one client and dispatches every complete,
  * '\n'-terminated command it can find. With select() a single recv() may
  * carry half a line, exactly one, or several at once -- this per-client
@@ -427,7 +510,7 @@ void feed_client(int slot, const char *data, int len)
 		} else {
 			/* encrypted phase: a length-prefixed frame -> plaintext command */
 			n = frame_take((unsigned char *)c->inbuf, &c->inlen,
-			               plain, (int)sizeof(plain) - 1, c->key);
+			               plain, (int)sizeof(plain) - 1, c->key, c->cipher);
 			if (n == -1) break;             /* frame not fully arrived yet */
 			if (n == -2) {                  /* MAC mismatch: reject, stay in sync */
 				printf("[server] integridade falhou (fd=%d): rejeitada\n", c->fd);
@@ -498,6 +581,20 @@ void handle_line(int slot, char *line)
 	}
 	if (strcmp(line, "LIST_CHANNELS") == 0) {
 		cmd_list_channels(c);
+		return;
+	}
+
+	/* F13/F14 crypto admin commands */
+	if (strcmp(line, "CRYPTO_CONFIG") == 0) {
+		cmd_crypto_config(c);
+		return;
+	}
+	if (strncmp(line, "SET_CIPHER ", 11) == 0) {
+		cmd_set_cipher(c, line + 11);
+		return;
+	}
+	if (strncmp(line, "RSA_DEMO ", 9) == 0) {
+		cmd_rsa_demo(c, line + 9);
 		return;
 	}
 
@@ -1132,7 +1229,8 @@ void reply(int fd, const char *s)
 	if (i >= 0 && clients[i].crypto_ready) {
 		unsigned char wire[BUF_SIZE * 2 + 2];
 		int n = frame_build(wire, (int)sizeof(wire),
-		                    (const unsigned char *)s, (int)strlen(s), clients[i].key);
+		                    (const unsigned char *)s, (int)strlen(s),
+		                    clients[i].key, clients[i].cipher);
 		if (n > 0) write(fd, wire, n);
 	} else {
 		write(fd, s, strlen(s));

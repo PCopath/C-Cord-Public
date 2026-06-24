@@ -29,8 +29,9 @@ int  in_len = 0;
  * Until then the wire is plaintext (the handshake itself); afterwards every
  * message is a length-prefixed, Caesar-encrypted frame. sock_buf reassembles
  * those frames from the byte stream, just as in_buf does for stdin. */
-unsigned char sess_key   = 0;
-int           sess_ready = 0;
+unsigned char sess_key    = 0;
+int           sess_ready  = 0;
+int           sess_cipher = 0;   /* symmetric method from the handshake (0=Caesar) */
 unsigned char sock_buf[BUF_SIZE * 3];
 int           sock_len = 0;
 
@@ -110,8 +111,8 @@ int main(int argc, char *argv[]) {
 			hs[hn++] = ch;
 		}
 		hs[hn] = '\0';
-		/* %*llu reads and discards g: the group is fixed in crypto.c anyway */
-		if (sscanf(hs, "DH %llu %*llu %llu", &p, &spub) != 2) {
+		/* %*llu discards g (fixed in crypto.c); the trailing %d is the cipher */
+		if (sscanf(hs, "DH %llu %*llu %llu %d", &p, &spub, &sess_cipher) < 2) {
 			printf("  [client] resposta inesperada: %s\n", hs);
 			close(fd);
 			exit(1);
@@ -198,9 +199,12 @@ int main(int argc, char *argv[]) {
 		printf("    approve <user>    - Aprovar registo (admin)\n");
 		printf("    delete <user>     - Apagar utilizador (admin)\n");
 		printf("    history           - Historico de mensagens (admin)\n");
+		printf("    /config           - Ver config cripto (admin, F14)\n");
+		printf("    /setcipher <m>    - caesar|xor p/ novas sessoes (F14)\n");
 	}
 	printf("    /join #canal      - Entrar/trocar de canal (F10)\n");
 	printf("    /channels         - Listar canais ativos (F10)\n");
+	printf("    /rsa <texto>      - Demonstrar Toy RSA (F13)\n");
 	printf("    <texto>           - Falar no canal em tempo real (F9)\n");
 	printf("    quit              - Sair\n");
 	printf("  ================================================\n");
@@ -256,7 +260,7 @@ int main(int argc, char *argv[]) {
 			 * complete frame and print each decrypted message */
 			for (;;) {
 				m = frame_take(sock_buf, &sock_len, (unsigned char *)plain,
-				               (int)sizeof(plain) - 1, sess_key);
+				               (int)sizeof(plain) - 1, sess_key, sess_cipher);
 				if (m == -1) break;             /* wait for more bytes */
 				if (m == -2) {                  /* integrity failure: warn, skip */
 					printf("\r  [client] integridade falhou; mensagem rejeitada\n  C-cord > ");
@@ -376,6 +380,12 @@ void send_user_line(int fd, char *line)
 		snprintf(out, BUF_SIZE, "JOIN %s\n", line + 6);
 	else if (strcmp(line, "/channels") == 0)
 		snprintf(out, BUF_SIZE, "LIST_CHANNELS\n");
+	else if (strcmp(line, "/config") == 0)
+		snprintf(out, BUF_SIZE, "CRYPTO_CONFIG\n");
+	else if (strncmp(line, "/setcipher ", 11) == 0)
+		snprintf(out, BUF_SIZE, "SET_CIPHER %s\n", line + 11);
+	else if (strncmp(line, "/rsa ", 5) == 0)
+		snprintf(out, BUF_SIZE, "RSA_DEMO %s\n", line + 5);
 	else if (strcmp(line, "quit") == 0 || strcmp(line, "exit") == 0)
 		snprintf(out, BUF_SIZE, "QUIT\n");
 	else
@@ -395,7 +405,7 @@ void send_enc(int fd, const char *s)
 	if (sess_ready) {
 		unsigned char wire[BUF_SIZE * 2 + 2];
 		int n = frame_build(wire, (int)sizeof(wire),
-		                    (const unsigned char *)s, (int)strlen(s), sess_key);
+		                    (const unsigned char *)s, (int)strlen(s), sess_key, sess_cipher);
 		if (n > 0) write(fd, wire, n);
 	} else {
 		write(fd, s, strlen(s));
@@ -410,7 +420,7 @@ int recv_frame_blocking(int fd, char *out, int outmax)
 	int n, r;
 
 	for (;;) {
-		n = frame_take(sock_buf, &sock_len, (unsigned char *)out, outmax, sess_key);
+		n = frame_take(sock_buf, &sock_len, (unsigned char *)out, outmax, sess_key, sess_cipher);
 		if (n >= 0) return n;
 		if (n == -1) {                       /* need more bytes */
 			r = read(fd, sock_buf + sock_len, (int)sizeof(sock_buf) - sock_len);
