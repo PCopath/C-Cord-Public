@@ -254,8 +254,15 @@ int main(int argc, char *argv[]) {
 			sock_len += n;
 			/* one read may carry several frames (or part of one): decode every
 			 * complete frame and print each decrypted message */
-			while ((m = frame_take(sock_buf, &sock_len, (unsigned char *)plain,
-			                       (int)sizeof(plain) - 1, sess_key)) >= 0) {
+			for (;;) {
+				m = frame_take(sock_buf, &sock_len, (unsigned char *)plain,
+				               (int)sizeof(plain) - 1, sess_key);
+				if (m == -1) break;             /* wait for more bytes */
+				if (m == -2) {                  /* integrity failure: warn, skip */
+					printf("\r  [client] integridade falhou; mensagem rejeitada\n  C-cord > ");
+					fflush(stdout);
+					continue;
+				}
 				plain[m] = '\0';
 				rtrim(plain);
 				/* '\r' wipes the prompt, then we redraw it under the message */
@@ -405,9 +412,12 @@ int recv_frame_blocking(int fd, char *out, int outmax)
 	for (;;) {
 		n = frame_take(sock_buf, &sock_len, (unsigned char *)out, outmax, sess_key);
 		if (n >= 0) return n;
-		r = read(fd, sock_buf + sock_len, (int)sizeof(sock_buf) - sock_len);
-		if (r <= 0) return -1;
-		sock_len += r;
+		if (n == -1) {                       /* need more bytes */
+			r = read(fd, sock_buf + sock_len, (int)sizeof(sock_buf) - sock_len);
+			if (r <= 0) return -1;
+			sock_len += r;
+		}
+		/* n == -2: a tampered frame was consumed; loop and try the next one */
 	}
 }
 

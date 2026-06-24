@@ -55,4 +55,24 @@ int frame_build(unsigned char *out, int outmax,
 int frame_take(unsigned char *buf, int *buflen,
                unsigned char *out, int outmax, unsigned char key);
 
+/* ---- F13: second symmetric cipher, asymmetric cipher, integrity ---- */
+
+/* Second symmetric method -- XOR keystream (a tiny Vigenere). The DH key byte
+ * seeds a keystream (key, key+1, key+2, ...) XOR-ed with the data. XOR is its
+ * own inverse, so the one function both encrypts and decrypts. */
+void xor_crypt(unsigned char *buf, int len, unsigned char key);
+
+/* Asymmetric method -- Toy RSA (brief §6), one character at a time:
+ * encrypt c = m^e mod n  (public key);  decrypt m = c^d mod n  (private key). */
+unsigned long long rsa_encrypt_char(unsigned char m);
+unsigned long long rsa_decrypt_char(unsigned long long c);
+unsigned long long rsa_e(void);   /* public exponent  17   */
+unsigned long long rsa_d(void);   /* private exponent 2753 */
+unsigned long long rsa_n(void);   /* modulus          3233 */
+
+/* Integrity -- a 16-bit keyed MAC (FNV-1a folded with the session key). The
+ * sender appends it inside the frame; the receiver recomputes and rejects the
+ * message when it differs (tamper detection = Integrity + Authenticity). */
+unsigned short mac16(const unsigned char *buf, int len, unsigned char key);
+
 #endif /* CRYPTO_H */

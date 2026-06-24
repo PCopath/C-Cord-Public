@@ -428,7 +428,13 @@ void feed_client(int slot, const char *data, int len)
 			/* encrypted phase: a length-prefixed frame -> plaintext command */
 			n = frame_take((unsigned char *)c->inbuf, &c->inlen,
 			               plain, (int)sizeof(plain) - 1, c->key);
-			if (n < 0) break;               /* frame not fully arrived yet */
+			if (n == -1) break;             /* frame not fully arrived yet */
+			if (n == -2) {                  /* MAC mismatch: reject, stay in sync */
+				printf("[server] integridade falhou (fd=%d): rejeitada\n", c->fd);
+				fflush(stdout);
+				reply(c->fd, "ERR Integrity check failed (message rejected).\n");
+				continue;
+			}
 			plain[n] = '\0';
 			handle_line(slot, (char *)plain);
 		}
