@@ -37,4 +37,22 @@ unsigned long long dh_shared(unsigned long long peer_public,
                              unsigned long long secret);    /* peer^secret mod p */
 unsigned char      dh_derive_key(unsigned long long shared);
 
+/* ---- Wire framing (F11) ----
+ * Each message on the socket is  [ 2-byte big-endian length ][ length bytes ].
+ * Length-prefixed, NOT '\n'-delimited, because the cipher is binary and can
+ * emit a '\n' byte anywhere; a delimiter would desynchronise the stream. */
+
+/* SEND side: Caesar-encrypt <payload> (plen bytes) with <key> and prepend the
+ * 2-byte length into <out> (capacity outmax). Returns the total frame length
+ * (plen + 2), or -1 if it would overflow <out> or plen > 65535. */
+int frame_build(unsigned char *out, int outmax,
+                const unsigned char *payload, int plen, unsigned char key);
+
+/* RECEIVE side: if <buf> (*buflen valid bytes) holds at least one whole frame,
+ * Caesar-decrypt its payload into <out> (capacity outmax), drop that frame
+ * from the front of <buf> (updating *buflen), and return the payload length.
+ * If no complete frame is buffered yet, return -1 and leave <buf> untouched. */
+int frame_take(unsigned char *buf, int *buflen,
+               unsigned char *out, int outmax, unsigned char key);
+
 #endif /* CRYPTO_H */

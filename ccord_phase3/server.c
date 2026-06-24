@@ -12,6 +12,7 @@
 #include <time.h>
 #include <signal.h>
 #include <errno.h>
+#include "crypto.h"
 
 #define SERVER_PORT	9000
 #define BUF_SIZE	1024
@@ -38,13 +39,18 @@ struct client {
 	char channel[MAX_LINE];   /* current channel; #general after login (F10)  */
 	char inbuf[BUF_SIZE * 2]; /* per-client byte buffer to reassemble lines   */
 	int  inlen;               /* number of valid bytes currently in inbuf     */
-	/* per-session crypto state (shared key, active cipher) is added in F11/F12 */
+	int  crypto_ready;        /* 0 during the DH handshake, 1 once key is set */
+	unsigned char key;        /* F11 Caesar key, derived from the DH secret   */
+	unsigned long long dh_secret; /* this side's DH private exponent (F12)    */
 };
 
 struct client clients[MAX_CLIENTS];
 
 int  add_client(int fd);
 void remove_client(int slot);
+int  slot_for_fd(int fd);
+void send_dh_greeting(int slot);
+void handle_handshake_line(int slot, char *line);
 void channel_push(const char *channel, const char *line, int except_fd);
 void broadcast(const char *channel, const char *from, const char *text, int except_fd);
 void cmd_msg(struct client *c, char *text);
@@ -82,6 +88,7 @@ int main() {
 	int  yes = 1;
 
 	server_start_time = time(NULL);   /* for GET_INFO uptime */
+	srand((unsigned int)(time(NULL) ^ getpid()));   /* seed DH secret picking */
 
 	/* Single process now: a write() to a client that just vanished would
 	 * raise SIGPIPE and take the WHOLE server down (every other client with
@@ -141,12 +148,14 @@ int main() {
 			cli_len = sizeof(cli_addr);
 			conn_fd = accept(listen_fd, (struct sockaddr *)&cli_addr, &cli_len);
 			if (conn_fd >= 0) {
-				if (add_client(conn_fd) < 0) {
+				int slot = add_client(conn_fd);
+				if (slot < 0) {
 					reply(conn_fd, "FAIL Server full. Try again later.\n");
 					close(conn_fd);
 				} else {
 					printf("[server] nova ligacao aceite (fd=%d)\n", conn_fd);
 					fflush(stdout);
+					send_dh_greeting(slot);   /* F12: kick off DH handshake */
 				}
 			}
 		}
@@ -197,6 +206,9 @@ int add_client(int fd)
 			clients[i].channel[0]    = '\0';
 			clients[i].inlen         = 0;
 			clients[i].inbuf[0]      = '\0';
+			clients[i].crypto_ready  = 0;
+			clients[i].key           = 0;
+			clients[i].dh_secret     = 0;
 			return i;
 		}
 	}
@@ -216,6 +228,58 @@ void remove_client(int slot)
 	clients[slot].channel[0]    = '\0';
 	clients[slot].inlen         = 0;
 	clients[slot].inbuf[0]      = '\0';
+	clients[slot].crypto_ready  = 0;
+	clients[slot].key           = 0;
+	clients[slot].dh_secret     = 0;
+}
+
+/* Linear lookup of the slot owning <fd>; -1 if none. reply() uses it to find
+ * the per-session key for outgoing encryption. */
+int slot_for_fd(int fd)
+{
+	int i;
+
+	for (i = 0; i < MAX_CLIENTS; i++)
+		if (clients[i].fd == fd) return i;
+	return -1;
+}
+
+/* F12: on every new connection the server opens the Diffie-Hellman handshake
+ * in clear -- there is no shared key yet. It picks a private secret and sends
+ * "DH <p> <g> <serverPublic>". The client replies with its own public value
+ * (handle_handshake_line) and both sides derive the same Caesar key. */
+void send_dh_greeting(int slot)
+{
+	struct client     *c = &clients[slot];
+	unsigned long long p = dh_modulus(), g = dh_generator(), pub, r;
+	char               line[128];
+
+	/* a private exponent in [2, p-2], from two rand() draws for more bits */
+	r = ((unsigned long long)rand() << 16) ^ (unsigned long long)rand();
+	c->dh_secret = 2 + (r % (p - 3));
+	pub = dh_public(c->dh_secret);
+
+	snprintf(line, sizeof(line), "DH %llu %llu %llu\n", p, g, pub);
+	write(c->fd, line, strlen(line));        /* clear: the key does not exist yet */
+}
+
+/* F12: completes the handshake. The client's "DH <publicValue>" lets the
+ * server raise it to the server's secret -> the shared number -> the Caesar
+ * key. crypto_ready then flips, and every byte on this socket is from now on
+ * length-prefixed and encrypted. */
+void handle_handshake_line(int slot, char *line)
+{
+	struct client     *c = &clients[slot];
+	unsigned long long  peer_pub, shared;
+
+	if (strncmp(line, "DH ", 3) == 0 && sscanf(line + 3, "%llu", &peer_pub) == 1) {
+		shared = dh_shared(peer_pub, c->dh_secret);
+		c->key = dh_derive_key(shared);
+		c->crypto_ready = 1;
+		printf("[server] handshake DH concluido (fd=%d)\n", c->fd);
+		fflush(stdout);
+	}
+	/* anything else before the handshake finishes is ignored */
 }
 
 /* Low-level push primitive: write one already-built line to every
@@ -330,35 +394,44 @@ void cmd_list_channels(struct client *c)
 void feed_client(int slot, const char *data, int len)
 {
 	struct client *c = &clients[slot];
-	char  line[BUF_SIZE];
-	char *nl;
-	int   avail, copy, rest;
+	unsigned char  plain[BUF_SIZE * 2];
+	char           line[BUF_SIZE];
+	char          *nl;
+	int            avail, copy, rest, n;
 
-	avail = (int)sizeof(c->inbuf) - 1 - c->inlen;
+	/* append the raw bytes (overflow guard: drop the partial and resync) */
+	avail = (int)sizeof(c->inbuf) - c->inlen;
 	if (len > avail) {
-		/* no room left: drop the buffered partial so an over-long line can
-		 * never overflow inbuf; the protocol realigns on the next newline */
 		c->inlen = 0;
-		avail = (int)sizeof(c->inbuf) - 1;
+		avail = (int)sizeof(c->inbuf);
 		if (len > avail) len = avail;
 	}
 	memcpy(c->inbuf + c->inlen, data, len);
 	c->inlen += len;
-	c->inbuf[c->inlen] = '\0';
 
-	while ((nl = memchr(c->inbuf, '\n', c->inlen)) != NULL) {
-		copy = (int)(nl - c->inbuf);
-		if (copy >= (int)sizeof(line)) copy = sizeof(line) - 1;
-		memcpy(line, c->inbuf, copy);
-		line[copy] = '\0';
-
-		/* drop the consumed line and its '\n' from the front of the buffer */
-		rest = c->inlen - (int)(nl - c->inbuf) - 1;
-		memmove(c->inbuf, nl + 1, rest);
-		c->inlen = rest;
-		c->inbuf[c->inlen] = '\0';
-
-		handle_line(slot, line);
+	/* pull out every complete message the buffer now holds */
+	for (;;) {
+		if (!c->crypto_ready) {
+			/* handshake phase: plaintext, '\n'-terminated lines */
+			nl = memchr(c->inbuf, '\n', c->inlen);
+			if (nl == NULL) break;          /* wait for the rest of the line */
+			copy = (int)(nl - c->inbuf);
+			if (copy >= (int)sizeof(line)) copy = sizeof(line) - 1;
+			memcpy(line, c->inbuf, copy);
+			line[copy] = '\0';
+			rest = c->inlen - (int)(nl - c->inbuf) - 1;
+			memmove(c->inbuf, nl + 1, rest);
+			c->inlen = rest;
+			rtrim(line);
+			handle_handshake_line(slot, line);
+		} else {
+			/* encrypted phase: a length-prefixed frame -> plaintext command */
+			n = frame_take((unsigned char *)c->inbuf, &c->inlen,
+			               plain, (int)sizeof(plain) - 1, c->key);
+			if (n < 0) break;               /* frame not fully arrived yet */
+			plain[n] = '\0';
+			handle_line(slot, (char *)plain);
+		}
 		if (clients[slot].fd < 0) return;   /* QUIT/disconnect freed the slot */
 	}
 }
@@ -1041,12 +1114,23 @@ void cmd_history(int fd, char *admin_name, int is_admin)
 	reply(fd, out);
 }
 
-/* Single exit point for every protocol answer: strlen() computes the
- * exact byte count, which makes hand-counted write() lengths (and the
- * truncation bugs they cause) impossible. */
+/* Single exit point for every protocol answer. Once the handshake is done,
+ * the reply goes out length-prefixed and Caesar-encrypted under THIS client's
+ * session key; during the handshake (or for an unknown fd) it goes in clear.
+ * Every cmd_* calls reply(fd, "...") exactly as in Phase 2 -- the framing and
+ * encryption are hidden entirely here, so no command code had to change. */
 void reply(int fd, const char *s)
 {
-	write(fd, s, strlen(s));
+	int i = slot_for_fd(fd);
+
+	if (i >= 0 && clients[i].crypto_ready) {
+		unsigned char wire[BUF_SIZE * 2 + 2];
+		int n = frame_build(wire, (int)sizeof(wire),
+		                    (const unsigned char *)s, (int)strlen(s), clients[i].key);
+		if (n > 0) write(fd, wire, n);
+	} else {
+		write(fd, s, strlen(s));
+	}
 }
 
 /* Strips trailing CR/LF so Unix (\n) and Windows (\r\n) input both work. */

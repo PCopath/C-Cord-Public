@@ -10,6 +10,8 @@
 #include <netdb.h>
 #include <sys/select.h>
 #include <signal.h>
+#include <time.h>
+#include "crypto.h"
 
 #define DEFAULT_PORT	9000
 #define BUF_SIZE	1024
@@ -23,10 +25,21 @@
 char in_buf[BUF_SIZE * 2];
 int  in_len = 0;
 
+/* Session crypto state, established by the DH handshake right after connect.
+ * Until then the wire is plaintext (the handshake itself); afterwards every
+ * message is a length-prefixed, Caesar-encrypted frame. sock_buf reassembles
+ * those frames from the byte stream, just as in_buf does for stdin. */
+unsigned char sess_key   = 0;
+int           sess_ready = 0;
+unsigned char sock_buf[BUF_SIZE * 3];
+int           sock_len = 0;
+
 void erro(char *msg);
 int  read_line(char *buf, int max);
 int  stdin_pop_line(char *line, int max);
 void send_user_line(int fd, char *line);
+void send_enc(int fd, const char *s);
+int  recv_frame_blocking(int fd, char *out, int outmax);
 void rtrim(char *s);
 
 int main(int argc, char *argv[]) {
@@ -80,6 +93,39 @@ int main(int argc, char *argv[]) {
 	printf("  Ligado a %s:%d\n", endServer, port);
 	printf("  ================================================\n\n");
 
+	/* ---------- F12: Diffie-Hellman handshake (in clear) ----------
+	 * The server greets with "DH <p> <g> <serverPub>"; we pick a private
+	 * secret, send our public value, and both sides derive the same Caesar
+	 * key. From here on every byte on the socket is encrypted and framed. */
+	{
+		unsigned long long p, spub, secret, r;
+		char hs[160];
+		int  hn = 0;
+		char ch;
+
+		while (hn < (int)sizeof(hs) - 1) {        /* read the greeting line */
+			if (read(fd, &ch, 1) <= 0)
+				erro("handshake interrompido");
+			if (ch == '\n') break;
+			hs[hn++] = ch;
+		}
+		hs[hn] = '\0';
+		/* %*llu reads and discards g: the group is fixed in crypto.c anyway */
+		if (sscanf(hs, "DH %llu %*llu %llu", &p, &spub) != 2) {
+			printf("  [client] resposta inesperada: %s\n", hs);
+			close(fd);
+			exit(1);
+		}
+		srand((unsigned int)(time(NULL) ^ getpid()));
+		r = ((unsigned long long)rand() << 16) ^ (unsigned long long)rand();
+		secret = 2 + (r % (p - 3));
+		snprintf(out, BUF_SIZE, "DH %llu\n", dh_public(secret));
+		write(fd, out, strlen(out));              /* our public value, in clear */
+		sess_key = dh_derive_key(dh_shared(spub, secret));
+		sess_ready = 1;
+		printf("  [client] canal seguro estabelecido (DH).\n\n");
+	}
+
 	/* ---------- F3/F6: menu of LOGIN / REGISTER ----------
 	 * The client builds the protocol request (LOGIN <u> <p> or
 	 * REGISTER <u> <p>); the server answers OK / FAIL.  After a
@@ -119,9 +165,9 @@ int main(int argc, char *argv[]) {
 			snprintf(out, BUF_SIZE, "LOGIN %s %s\n", user, pass);
 		else
 			snprintf(out, BUF_SIZE, "REGISTER %s %s\n", user, pass);
-		write(fd, out, strlen(out));
+		send_enc(fd, out);
 
-		n = read(fd, buf, sizeof(buf) - 1);
+		n = recv_frame_blocking(fd, buf, sizeof(buf) - 1);
 		if (n <= 0) {
 			printf("  [client] servidor fechou a ligacao\n");
 			close(fd);
@@ -197,17 +243,27 @@ int main(int argc, char *argv[]) {
 		/* server spoke first: a reply OR an unsolicited broadcast. We do
 		 * not match it to a request -- we just print whatever arrived. */
 		if (FD_ISSET(fd, &rset)) {
-			n = read(fd, buf, sizeof(buf) - 1);
+			char plain[BUF_SIZE * 2];
+			int  m, bye = 0;
+
+			n = read(fd, sock_buf + sock_len, (int)sizeof(sock_buf) - sock_len);
 			if (n <= 0) {
 				printf("\n  [client] servidor fechou a ligacao\n");
 				break;
 			}
-			buf[n] = '\0';
-			rtrim(buf);
-			/* '\r' wipes the prompt, then we redraw it under the message */
-			printf("\r  [server] %s\n  C-cord > ", buf);
-			fflush(stdout);
-			if (strncmp(buf, "BYE", 3) == 0) break;
+			sock_len += n;
+			/* one read may carry several frames (or part of one): decode every
+			 * complete frame and print each decrypted message */
+			while ((m = frame_take(sock_buf, &sock_len, (unsigned char *)plain,
+			                       (int)sizeof(plain) - 1, sess_key)) >= 0) {
+				plain[m] = '\0';
+				rtrim(plain);
+				/* '\r' wipes the prompt, then we redraw it under the message */
+				printf("\r  [server] %s\n  C-cord > ", plain);
+				fflush(stdout);
+				if (strncmp(plain, "BYE", 3) == 0) { bye = 1; break; }
+			}
+			if (bye) break;
 		}
 
 		/* keyboard ready: read RAW bytes into in_buf; complete lines are
@@ -219,7 +275,7 @@ int main(int argc, char *argv[]) {
 				 * the keyboard, ask the server to close, and keep reading the
 				 * socket so the remaining replies + BYE still arrive */
 				stdin_open = 0;
-				write(fd, "QUIT\n", 5);
+				send_enc(fd, "QUIT\n");
 			} else {
 				in_len += n;
 			}
@@ -319,9 +375,40 @@ void send_user_line(int fd, char *line)
 		/* F9: a plain line is a real-time message to the channel */
 		snprintf(out, BUF_SIZE, "MSG %.1018s\n", line);
 
-	write(fd, out, strlen(out));
+	send_enc(fd, out);
 	printf("  C-cord > ");
 	fflush(stdout);
+}
+
+/* Send one message as a length-prefixed, Caesar-encrypted frame (after the
+ * handshake) or in clear (during it). All outgoing encryption lives here, so
+ * the rest of the client just calls send_enc(). */
+void send_enc(int fd, const char *s)
+{
+	if (sess_ready) {
+		unsigned char wire[BUF_SIZE * 2 + 2];
+		int n = frame_build(wire, (int)sizeof(wire),
+		                    (const unsigned char *)s, (int)strlen(s), sess_key);
+		if (n > 0) write(fd, wire, n);
+	} else {
+		write(fd, s, strlen(s));
+	}
+}
+
+/* Blocking read of exactly one encrypted frame, for the login menu (still
+ * strict request-response). Returns the decrypted payload length in <out>, or
+ * -1 on EOF/error. Bytes past the frame stay in sock_buf for the select() loop. */
+int recv_frame_blocking(int fd, char *out, int outmax)
+{
+	int n, r;
+
+	for (;;) {
+		n = frame_take(sock_buf, &sock_len, (unsigned char *)out, outmax, sess_key);
+		if (n >= 0) return n;
+		r = read(fd, sock_buf + sock_len, (int)sizeof(sock_buf) - sock_len);
+		if (r <= 0) return -1;
+		sock_len += r;
+	}
 }
 
 /* Strips trailing CR/LF so Unix (\n) and Windows (\r\n) input both work. */

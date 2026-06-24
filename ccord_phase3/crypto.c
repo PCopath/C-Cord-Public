@@ -1,5 +1,6 @@
 /* crypto.c -- C-Cord cryptographic primitives (Step 4). See crypto.h. */
 
+#include <string.h>      /* memmove for frame_take */
 #include "crypto.h"
 
 /* Square-and-multiply modular exponentiation. Walk the exponent bit by bit:
@@ -71,4 +72,40 @@ unsigned char dh_derive_key(unsigned long long shared)
 	unsigned char k = (unsigned char)(shared ^ (shared >> 8) ^ (shared >> 16) ^
 	                                  (shared >> 24) ^ (shared >> 32));
 	return k ? k : 0x2A;                               /* never 0 */
+}
+
+/* Build one wire frame: [hi][lo][ Caesar(payload) ]. Length is big-endian
+ * (network order). */
+int frame_build(unsigned char *out, int outmax,
+                const unsigned char *payload, int plen, unsigned char key)
+{
+	int i;
+
+	if (plen < 0 || plen > 0xFFFF || plen + 2 > outmax)
+		return -1;
+	out[0] = (unsigned char)((plen >> 8) & 0xFF);
+	out[1] = (unsigned char)(plen & 0xFF);
+	for (i = 0; i < plen; i++)
+		out[2 + i] = (unsigned char)(payload[i] + key);   /* encrypt in place */
+	return plen + 2;
+}
+
+/* Take one whole frame from the front of buf, if present. Returns the payload
+ * length (decrypted into out) and compacts buf; returns -1 when the frame is
+ * not fully buffered yet (caller should read more bytes and retry). */
+int frame_take(unsigned char *buf, int *buflen,
+               unsigned char *out, int outmax, unsigned char key)
+{
+	int len, i, total;
+
+	if (*buflen < 2) return -1;                  /* length header not here yet */
+	len = (buf[0] << 8) | buf[1];
+	total = 2 + len;
+	if (len > outmax || *buflen < total)         /* payload incomplete / too big */
+		return -1;
+	for (i = 0; i < len; i++)
+		out[i] = (unsigned char)(buf[2 + i] - key);       /* decrypt */
+	memmove(buf, buf + total, *buflen - total);  /* drop the consumed frame */
+	*buflen -= total;
+	return len;
 }
