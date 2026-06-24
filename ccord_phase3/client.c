@@ -1,0 +1,341 @@
+/* gcc -Wall -o client client.c  |  ./client <host> [port] */
+
+#include <stdio.h>
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <netdb.h>
+#include <sys/select.h>
+#include <signal.h>
+
+#define DEFAULT_PORT	9000
+#define BUF_SIZE	1024
+
+/* Raw stdin line buffer. The F9 command loop uses select() on fd 0, so the
+ * client must NOT read stdin through stdio (fgets): fgets buffers ahead and
+ * would pull bytes out of the kernel where select() can no longer see them,
+ * stranding piped input ("printf ... | ./client"). Instead we read() fd 0
+ * ourselves and split lines here -- the same approach the server uses on its
+ * client sockets. */
+char in_buf[BUF_SIZE * 2];
+int  in_len = 0;
+
+void erro(char *msg);
+int  read_line(char *buf, int max);
+int  stdin_pop_line(char *line, int max);
+void send_user_line(int fd, char *line);
+void rtrim(char *s);
+
+int main(int argc, char *argv[]) {
+	char endServer[100];
+	int  port, fd, n;
+	struct sockaddr_in addr;
+	struct hostent *hostPtr;
+	char user[128], pass[128];
+	/* buf must hold the server's largest single-write reply
+	 * (CHECK_INBOX builds up to BUF_SIZE + 64 bytes) */
+	char buf[BUF_SIZE + 64], out[BUF_SIZE];
+	int  is_admin = 0;
+
+	if (argc < 2 || argc > 3) {
+		printf("Uso: %s <host> [port]\n", argv[0]);
+		exit(-1);
+	}
+	/* snprintf bounds the copy: argv[1] length is user-controlled and
+	 * a plain strcpy would overflow endServer[100] */
+	snprintf(endServer, sizeof(endServer), "%s", argv[1]);
+	port = (argc == 3) ? atoi(argv[2]) : DEFAULT_PORT;
+
+	/* gethostbyname() resolves hostnames ("localhost") and IP strings alike */
+	if ((hostPtr = gethostbyname(endServer)) == 0)
+		erro("Nao consegui obter endereco");
+
+	bzero((void *) &addr, sizeof(addr));
+	addr.sin_family      = AF_INET;
+	addr.sin_addr.s_addr = ((struct in_addr *)(hostPtr->h_addr))->s_addr;
+	addr.sin_port        = htons((short) port);   /* network byte order */
+
+	if ((fd = socket(AF_INET, SOCK_STREAM, 0)) == -1)
+		erro("socket");
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0)
+		erro("Connect");
+
+	/* like the server: ignore SIGPIPE so a write() to a socket the peer
+	 * already closed returns -1 instead of killing the client */
+	signal(SIGPIPE, SIG_IGN);
+
+	printf("\n");
+	printf("  ================================================\n");
+	printf("       ____ ____              _                    \n");
+	printf("      / ___|___ \\  ___  _ __ | |_                 \n");
+	printf("     | |     __) |/ _ \\| '_ \\| __|                \n");
+	printf("     | |___ / __/| (_) | | | | |_                 \n");
+	printf("      \\____|_____|\\___/|_| |_|\\__|                \n");
+	printf("                                                   \n");
+	printf("         The C-Cord Network  (Fase 3)              \n");
+	printf("  ================================================\n");
+	printf("  Ligado a %s:%d\n", endServer, port);
+	printf("  ================================================\n\n");
+
+	/* ---------- F3/F6: menu of LOGIN / REGISTER ----------
+	 * The client builds the protocol request (LOGIN <u> <p> or
+	 * REGISTER <u> <p>); the server answers OK / FAIL.  After a
+	 * successful REGISTER the user returns to this menu, because the
+	 * new account still needs admin approval (F7) before LOGIN works. */
+	int auth_ok = 0;
+	while (!auth_ok) {
+		char choice[10];
+		printf("  [1] Iniciar Sessao\n");
+		printf("  [2] Criar Conta\n");
+		printf("  [0] Desligar\n");
+		printf("  C-cord > ");
+		fflush(stdout);
+		if (!read_line(choice, sizeof(choice))) {
+			close(fd);            /* stdin closed during the menu: leave */
+			exit(0);
+		}
+
+		if (strcmp(choice, "0") == 0) {
+			printf("  A desligar...\n");
+			close(fd);
+			exit(0);
+		}
+		if (strcmp(choice, "1") != 0 && strcmp(choice, "2") != 0) {
+			printf("  Opcao invalida.\n\n");
+			continue;
+		}
+
+		printf("  username: ");
+		fflush(stdout);
+		read_line(user, sizeof(user));
+		printf("  password: ");
+		fflush(stdout);
+		read_line(pass, sizeof(pass));
+
+		if (strcmp(choice, "1") == 0)
+			snprintf(out, BUF_SIZE, "LOGIN %s %s\n", user, pass);
+		else
+			snprintf(out, BUF_SIZE, "REGISTER %s %s\n", user, pass);
+		write(fd, out, strlen(out));
+
+		n = read(fd, buf, sizeof(buf) - 1);
+		if (n <= 0) {
+			printf("  [client] servidor fechou a ligacao\n");
+			close(fd);
+			exit(1);
+		}
+		buf[n] = '\0';
+		rtrim(buf);
+		printf("  [server] %s\n\n", buf);
+
+		if (strcmp(choice, "1") == 0 && strncmp(buf, "OK", 2) == 0) {
+			auth_ok = 1;
+			/* the server marks administrators in the welcome line;
+			 * the client only uses this to show the right help menu */
+			if (strstr(buf, "(admin)") != NULL)
+				is_admin = 1;
+		}
+	}
+
+	/* ---------- F4/F5/F7/F8: command loop ---------- */
+	printf("  ================================================\n");
+	printf("  Comandos disponiveis:\n");
+	printf("    echo <msg>        - Eco de uma mensagem\n");
+	printf("    info              - Informacoes do servidor\n");
+	printf("    list              - Listar utilizadores\n");
+	printf("    send <user> <msg> - Enviar mensagem\n");
+	printf("    inbox             - Ver caixa de entrada\n");
+	if (is_admin) {
+		printf("    approve <user>    - Aprovar registo (admin)\n");
+		printf("    delete <user>     - Apagar utilizador (admin)\n");
+		printf("    history           - Historico de mensagens (admin)\n");
+	}
+	printf("    /join #canal      - Entrar/trocar de canal (F10)\n");
+	printf("    /channels         - Listar canais ativos (F10)\n");
+	printf("    <texto>           - Falar no canal em tempo real (F9)\n");
+	printf("    quit              - Sair\n");
+	printf("  ================================================\n");
+
+	/* ---------- F9: real-time command + chat loop ----------
+	 * The client watches the keyboard and the socket at the SAME time with
+	 * select(). Stdin is read RAW and split by stdin_pop_line(), so select()
+	 * and our reads always agree on what the kernel holds. A plain typed
+	 * line is sent as a live channel message (MSG). */
+	printf("  C-cord > ");
+	fflush(stdout);
+
+	int stdin_open = 1;   /* cleared on stdin EOF; we then drain the socket */
+	while (1) {
+		fd_set rset;
+		int    maxfd;
+		char   line[BUF_SIZE];
+
+		/* run every line already buffered first: select() will NOT report
+		 * stdin readable for bytes that already sit in in_buf (read ahead
+		 * during the login menu, or several lines arriving at once) */
+		while (stdin_pop_line(line, sizeof(line))) {
+			if (line[0] == '\0') {
+				printf("  C-cord > ");
+				fflush(stdout);
+				continue;
+			}
+			send_user_line(fd, line);
+		}
+
+		FD_ZERO(&rset);
+		if (stdin_open)
+			FD_SET(STDIN_FILENO, &rset);
+		FD_SET(fd, &rset);
+		maxfd = (fd > STDIN_FILENO) ? fd : STDIN_FILENO;
+
+		if (select(maxfd + 1, &rset, NULL, NULL, NULL) < 0)
+			break;
+
+		/* server spoke first: a reply OR an unsolicited broadcast. We do
+		 * not match it to a request -- we just print whatever arrived. */
+		if (FD_ISSET(fd, &rset)) {
+			n = read(fd, buf, sizeof(buf) - 1);
+			if (n <= 0) {
+				printf("\n  [client] servidor fechou a ligacao\n");
+				break;
+			}
+			buf[n] = '\0';
+			rtrim(buf);
+			/* '\r' wipes the prompt, then we redraw it under the message */
+			printf("\r  [server] %s\n  C-cord > ", buf);
+			fflush(stdout);
+			if (strncmp(buf, "BYE", 3) == 0) break;
+		}
+
+		/* keyboard ready: read RAW bytes into in_buf; complete lines are
+		 * dispatched at the top of the next iteration */
+		if (stdin_open && FD_ISSET(STDIN_FILENO, &rset)) {
+			n = read(STDIN_FILENO, in_buf + in_len, sizeof(in_buf) - 1 - in_len);
+			if (n <= 0) {
+				/* stdin closed (Ctrl-D / end of piped input): stop watching
+				 * the keyboard, ask the server to close, and keep reading the
+				 * socket so the remaining replies + BYE still arrive */
+				stdin_open = 0;
+				write(fd, "QUIT\n", 5);
+			} else {
+				in_len += n;
+			}
+		}
+	}
+
+	close(fd);
+	return 0;
+}
+
+/* Pulls one complete '\n'-terminated line out of in_buf (newline stripped).
+ * Returns 1 and fills <line> if one was buffered, else 0. Shared by the
+ * blocking login reader and the select() command loop so neither loses bytes
+ * the other has already pulled from the kernel. */
+int stdin_pop_line(char *line, int max)
+{
+	char *nl;
+	int   n, copy, rest;
+
+	nl = memchr(in_buf, '\n', in_len);
+	if (nl == NULL) return 0;
+
+	n = (int)(nl - in_buf);
+	copy = (n < max - 1) ? n : max - 1;
+	memcpy(line, in_buf, copy);
+	line[copy] = '\0';
+	rtrim(line);                 /* strip a trailing '\r' (Windows input) */
+
+	rest = in_len - n - 1;
+	memmove(in_buf, nl + 1, rest);
+	in_len = rest;
+	return 1;
+}
+
+/* Blocking line read used during the LOGIN menu. Returns a buffered line if
+ * one is ready, otherwise read()s more from stdin until a newline arrives.
+ * Returns 0 on end-of-input (EOF / Ctrl-D / closed pipe), 1 otherwise. Bytes
+ * read past the line stay in in_buf for the select() command loop -- which is
+ * why mixing this with select() is safe where fgets would not be. */
+int read_line(char *buf, int max)
+{
+	int n;
+
+	while (!stdin_pop_line(buf, max)) {
+		n = read(STDIN_FILENO, in_buf + in_len, sizeof(in_buf) - 1 - in_len);
+		if (n <= 0) {
+			/* EOF: hand back any unterminated leftover as the final line */
+			if (in_len > 0) {
+				int copy = (in_len < max - 1) ? in_len : max - 1;
+				memcpy(buf, in_buf, copy);
+				buf[copy] = '\0';
+				rtrim(buf);
+				in_len = 0;
+				return 1;
+			}
+			buf[0] = '\0';
+			return 0;
+		}
+		in_len += n;
+	}
+	return 1;
+}
+
+/* Translates one user line into a protocol verb and sends it. The friendly
+ * shortcuts map to the Phase 2 commands; anything else is a real-time channel
+ * message (F9). The reply (or a broadcast) arrives asynchronously and is
+ * printed by the socket branch of the select() loop. */
+void send_user_line(int fd, char *line)
+{
+	char out[BUF_SIZE];
+
+	if (strncmp(line, "echo ", 5) == 0)
+		snprintf(out, BUF_SIZE, "ECHO %s\n", line + 5);
+	else if (strcmp(line, "echo") == 0)
+		snprintf(out, BUF_SIZE, "ECHO\n");
+	else if (strcmp(line, "info") == 0)
+		snprintf(out, BUF_SIZE, "GET_INFO\n");
+	else if (strcmp(line, "list") == 0)
+		snprintf(out, BUF_SIZE, "LIST_ALL\n");
+	else if (strncmp(line, "send ", 5) == 0)
+		snprintf(out, BUF_SIZE, "SEND %s\n", line + 5);
+	else if (strcmp(line, "inbox") == 0)
+		snprintf(out, BUF_SIZE, "CHECK_INBOX\n");
+	else if (strncmp(line, "approve ", 8) == 0)
+		snprintf(out, BUF_SIZE, "APPROVE %s\n", line + 8);
+	else if (strncmp(line, "delete ", 7) == 0)
+		snprintf(out, BUF_SIZE, "DELETE_USER %s\n", line + 7);
+	else if (strcmp(line, "history") == 0)
+		snprintf(out, BUF_SIZE, "HISTORY\n");
+	else if (strncmp(line, "/join ", 6) == 0)
+		snprintf(out, BUF_SIZE, "JOIN %s\n", line + 6);
+	else if (strcmp(line, "/channels") == 0)
+		snprintf(out, BUF_SIZE, "LIST_CHANNELS\n");
+	else if (strcmp(line, "quit") == 0 || strcmp(line, "exit") == 0)
+		snprintf(out, BUF_SIZE, "QUIT\n");
+	else
+		/* F9: a plain line is a real-time message to the channel */
+		snprintf(out, BUF_SIZE, "MSG %.1018s\n", line);
+
+	write(fd, out, strlen(out));
+	printf("  C-cord > ");
+	fflush(stdout);
+}
+
+/* Strips trailing CR/LF so Unix (\n) and Windows (\r\n) input both work. */
+void rtrim(char *s)
+{
+	int n = strlen(s);
+	while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) {
+		s[n - 1] = '\0';
+		n--;
+	}
+}
+
+void erro(char *msg)
+{
+	printf("Erro: %s\n", msg);
+	exit(-1);
+}

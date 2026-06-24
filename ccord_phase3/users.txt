@@ -1,0 +1,7 @@
+# C-Cord users database - Phase 2
+# Format: username:password[:admin]
+# The optional third field marks the administrator account (F8).
+alice:wonderland
+bob:builder
+admin:admin123:admin
+ipg:cybersec2026
