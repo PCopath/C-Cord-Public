@@ -22,7 +22,7 @@
 #define MESSAGES_FILE	"messages.txt"       /* F5: stored messages, one "to:from:text" per line */
 #define LOG_FILE	"auth.log"           /* append-only audit trail (AAA: Accounting)     */
 #define HISTORY_FILE	"messages_history.txt" /* admin-only permanent record of every SEND  */
-#define VERSION		"C-Cord v0.3 (Fase 3)"
+#define VERSION		"C-Cord v0.3 (Phase 3)"
 
 time_t server_start_time;
 
@@ -111,18 +111,18 @@ int main() {
 	addr.sin_port        = htons(SERVER_PORT);  /* network byte order */
 
 	if ((listen_fd = socket(AF_INET, SOCK_STREAM, 0)) < 0)
-		erro("na funcao socket");
+		erro("socket() failed");
 
 	/* SO_REUSEADDR: rebind immediately after a restart instead of
 	 * waiting ~60 s for the old socket to leave TIME_WAIT. */
 	setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
 	if (bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
-		erro("na funcao bind");
+		erro("bind() failed");
 	if (listen(listen_fd, 5) < 0)
-		erro("na funcao listen");
+		erro("listen() failed");
 
-	printf("[server] %s a escuta no porto %d\n", VERSION, SERVER_PORT);
+	printf("[server] %s listening on port %d\n", VERSION, SERVER_PORT);
 	fflush(stdout);
 
 	/* F9 core: ONE process watches every socket at once with select().
@@ -146,7 +146,7 @@ int main() {
 		nready = select(maxfd + 1, &readset, NULL, NULL, NULL);
 		if (nready < 0) {
 			if (errno == EINTR) continue;   /* a signal interrupted us: retry */
-			erro("na funcao select");
+			erro("select() failed");
 		}
 
 		/* a ready listening socket = a new client is knocking */
@@ -159,7 +159,7 @@ int main() {
 					reply(conn_fd, "FAIL Server full. Try again later.\n");
 					close(conn_fd);
 				} else {
-					printf("[server] nova ligacao aceite (fd=%d)\n", conn_fd);
+					printf("[server] new connection accepted (fd=%d)\n", conn_fd);
 					fflush(stdout);
 					send_dh_greeting(slot);   /* F12: kick off DH handshake */
 				}
@@ -177,9 +177,9 @@ int main() {
 				 * the client is gone: account for it and free the slot. */
 				if (clients[i].user[0] != '\0') {
 					log_auth("DISCONNECT", clients[i].user, "reason=connection_lost");
-					printf("[server] '%s' desligou\n", clients[i].user);
+					printf("[server] '%s' disconnected\n", clients[i].user);
 				} else {
-					printf("[server] cliente desligou (nao autenticado)\n");
+					printf("[server] client disconnected (not authenticated)\n");
 				}
 				fflush(stdout);
 				remove_client(i);
@@ -284,7 +284,7 @@ void handle_handshake_line(int slot, char *line)
 		shared = dh_shared(peer_pub, c->dh_secret);
 		c->key = dh_derive_key(shared);
 		c->crypto_ready = 1;
-		printf("[server] handshake DH concluido (fd=%d)\n", c->fd);
+		printf("[server] DH handshake complete (fd=%d)\n", c->fd);
 		fflush(stdout);
 	}
 	/* anything else before the handshake finishes is ignored */
@@ -351,13 +351,13 @@ void cmd_join(struct client *c, char *arg)
 
 	/* announce the departure to the old channel, then the arrival to the
 	 * new one -- two server-initiated pushes (F9) bracketing the switch */
-	snprintf(note, sizeof(note), "*** %s saiu de %s ***\n", c->user, c->channel);
+	snprintf(note, sizeof(note), "*** %s left %s ***\n", c->user, c->channel);
 	channel_push(c->channel, note, c->fd);
 
 	strncpy(c->channel, channel, MAX_LINE - 1);
 	c->channel[MAX_LINE - 1] = '\0';
 
-	snprintf(note, sizeof(note), "*** %s entrou em %s ***\n", c->user, c->channel);
+	snprintf(note, sizeof(note), "*** %s joined %s ***\n", c->user, c->channel);
 	channel_push(c->channel, note, c->fd);
 
 	snprintf(out, sizeof(out), "OK Joined %s.\n", c->channel);
@@ -490,7 +490,7 @@ void cmd_who(struct client *c)
 			count++;
 		}
 	}
-	if (count == 0) strcat(out, " (vazio)");
+	if (count == 0) strcat(out, " (empty)");
 	strcat(out, "\n");
 	reply(c->fd, out);
 }
@@ -539,7 +539,7 @@ void feed_client(int slot, const char *data, int len)
 			               plain, (int)sizeof(plain) - 1, c->key, c->cipher);
 			if (n == -1) break;             /* frame not fully arrived yet */
 			if (n == -2) {                  /* MAC mismatch: reject, stay in sync */
-				printf("[server] integridade falhou (fd=%d): rejeitada\n", c->fd);
+				printf("[server] integrity check failed (fd=%d): rejected\n", c->fd);
 				fflush(stdout);
 				reply(c->fd, "ERR Integrity check failed (message rejected).\n");
 				continue;
@@ -573,7 +573,7 @@ void handle_line(int slot, char *line)
 			if (!was_auth && c->authenticated) {
 				strncpy(c->channel, DEFAULT_CHANNEL, MAX_LINE - 1);
 				c->channel[MAX_LINE - 1] = '\0';
-				snprintf(note, sizeof(note), "*** %s entrou em %s ***\n",
+				snprintf(note, sizeof(note), "*** %s joined %s ***\n",
 				         c->user, c->channel);
 				channel_push(c->channel, note, c->fd);
 			}
@@ -588,7 +588,7 @@ void handle_line(int slot, char *line)
 	if (strcmp(line, "QUIT") == 0 || strcmp(line, "quit") == 0) {
 		log_auth("LOGOUT", c->user, "");
 		reply(c->fd, "BYE\n");
-		printf("[server] '%s' desligou (QUIT)\n", c->user);
+		printf("[server] '%s' disconnected (QUIT)\n", c->user);
 		fflush(stdout);
 		remove_client(slot);
 		return;
@@ -653,7 +653,7 @@ int handle_login(int fd, char *args, char *username_out, int *is_admin)
 		log_auth("LOGIN_OK", user, admin ? "role=admin" : "");
 		snprintf(out, BUF_SIZE, "OK Welcome, %s%s\n", user, admin ? " (admin)" : "");
 		reply(fd, out);
-		printf("[server] '%s' autenticado%s\n", user, admin ? " (ADMIN)" : "");
+		printf("[server] '%s' authenticated%s\n", user, admin ? " (ADMIN)" : "");
 		fflush(stdout);
 		return 1;
 	}
@@ -713,7 +713,7 @@ void handle_register(int fd, char *args)
 
 	log_auth("REGISTER", user, "status=pending");
 	reply(fd, "OK Registered. Waiting for admin approval.\n");
-	printf("[server] '%s' registado (pendente)\n", user);
+	printf("[server] '%s' registered (pending)\n", user);
 	fflush(stdout);
 }
 
@@ -944,7 +944,7 @@ void cmd_approve(int fd, char *args, char *admin_name, int is_admin)
 	log_auth("APPROVE", admin_name, detail);
 	snprintf(out, BUF_SIZE, "OK User '%s' approved.\n", target);
 	reply(fd, out);
-	printf("[server] '%s' aprovou '%s'\n", admin_name, target);
+	printf("[server] '%s' approved '%s'\n", admin_name, target);
 	fflush(stdout);
 }
 
@@ -983,7 +983,7 @@ void cmd_delete_user(int fd, char *args, char *admin_name, int is_admin)
 	log_auth("DELETE_USER", admin_name, detail);
 	snprintf(out, BUF_SIZE, "OK User '%s' deleted.\n", target);
 	reply(fd, out);
-	printf("[server] '%s' apagou '%s'\n", admin_name, target);
+	printf("[server] '%s' deleted '%s'\n", admin_name, target);
 	fflush(stdout);
 }
 
@@ -1000,7 +1000,7 @@ int check_credentials(char *user, char *pass, int *is_admin)
 
 	f = fopen(USERS_FILE, "r");
 	if (f == NULL) {
-		printf("[server] nao consigo abrir %s\n", USERS_FILE);
+		printf("[server] cannot open %s\n", USERS_FILE);
 		fflush(stdout);
 		return 0;
 	}
@@ -1279,6 +1279,6 @@ void rtrim(char *s)
 
 void erro(char *msg)
 {
-	printf("Erro: %s\n", msg);
+	printf("Error: %s\n", msg);
 	exit(-1);
 }

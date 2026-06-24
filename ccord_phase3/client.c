@@ -56,7 +56,7 @@ int main(int argc, char *argv[]) {
 	int  is_admin = 0;
 
 	if (argc < 2 || argc > 3) {
-		printf("Uso: %s <host> [port]\n", argv[0]);
+		printf("Usage: %s <host> [port]\n", argv[0]);
 		exit(-1);
 	}
 	/* snprintf bounds the copy: argv[1] length is user-controlled and
@@ -66,7 +66,7 @@ int main(int argc, char *argv[]) {
 
 	/* gethostbyname() resolves hostnames ("localhost") and IP strings alike */
 	if ((hostPtr = gethostbyname(endServer)) == 0)
-		erro("Nao consegui obter endereco");
+		erro("could not resolve host");
 
 	bzero((void *) &addr, sizeof(addr));
 	addr.sin_family      = AF_INET;
@@ -90,9 +90,9 @@ int main(int argc, char *argv[]) {
 	printf("     | |___ / __/| (_) | | | | |_                 \n");
 	printf("      \\____|_____|\\___/|_| |_|\\__|                \n");
 	printf("                                                   \n");
-	printf("         The C-Cord Network  (Fase 3)              \n");
+	printf("         The C-Cord Network  (Phase 3)             \n");
 	printf("  ================================================\n");
-	printf("  Ligado a %s:%d\n", endServer, port);
+	printf("  Connected to %s:%d\n", endServer, port);
 	printf("  ================================================\n\n");
 
 	/* ---------- F12: Diffie-Hellman handshake (in clear) ----------
@@ -107,14 +107,14 @@ int main(int argc, char *argv[]) {
 
 		while (hn < (int)sizeof(hs) - 1) {        /* read the greeting line */
 			if (read(fd, &ch, 1) <= 0)
-				erro("handshake interrompido");
+				erro("handshake interrupted");
 			if (ch == '\n') break;
 			hs[hn++] = ch;
 		}
 		hs[hn] = '\0';
 		/* %*llu discards g (fixed in crypto.c); the trailing %d is the cipher */
 		if (sscanf(hs, "DH %llu %*llu %llu %d", &p, &spub, &sess_cipher) < 2) {
-			printf("  [client] resposta inesperada: %s\n", hs);
+			printf("  [client] unexpected reply: %s\n", hs);
 			close(fd);
 			exit(1);
 		}
@@ -125,7 +125,7 @@ int main(int argc, char *argv[]) {
 		write(fd, out, strlen(out));              /* our public value, in clear */
 		sess_key = dh_derive_key(dh_shared(spub, secret));
 		sess_ready = 1;
-		printf("  [client] canal seguro estabelecido (DH).\n\n");
+		printf("  \033[32m[client] secure channel established (DH).\033[0m\n\n");
 	}
 
 	/* ---------- F3/F6: menu of LOGIN / REGISTER ----------
@@ -136,9 +136,10 @@ int main(int argc, char *argv[]) {
 	int auth_ok = 0;
 	while (!auth_ok) {
 		char choice[10];
-		printf("  [1] Iniciar Sessao\n");
-		printf("  [2] Criar Conta\n");
-		printf("  [0] Desligar\n");
+		printf("  \033[1mMain menu\033[0m\n");
+		printf("    [1] Log in\n");
+		printf("    [2] Create account\n");
+		printf("    [0] Quit\n");
 		printf("  C-cord > ");
 		fflush(stdout);
 		if (!read_line(choice, sizeof(choice))) {
@@ -147,12 +148,12 @@ int main(int argc, char *argv[]) {
 		}
 
 		if (strcmp(choice, "0") == 0) {
-			printf("  A desligar...\n");
+			printf("  Disconnecting...\n");
 			close(fd);
 			exit(0);
 		}
 		if (strcmp(choice, "1") != 0 && strcmp(choice, "2") != 0) {
-			printf("  Opcao invalida.\n\n");
+			printf("  Invalid option.\n\n");
 			continue;
 		}
 
@@ -171,7 +172,7 @@ int main(int argc, char *argv[]) {
 
 		n = recv_frame_blocking(fd, buf, sizeof(buf) - 1);
 		if (n <= 0) {
-			printf("  [client] servidor fechou a ligacao\n");
+			printf("  [client] server closed the connection\n");
 			close(fd);
 			exit(1);
 		}
@@ -190,26 +191,31 @@ int main(int argc, char *argv[]) {
 
 	/* ---------- F4/F5/F7/F8: command loop ---------- */
 	printf("  ================================================\n");
-	printf("  Comandos disponiveis:\n");
-	printf("    echo <msg>        - Eco de uma mensagem\n");
-	printf("    info              - Informacoes do servidor\n");
-	printf("    list              - Listar utilizadores\n");
-	printf("    send <user> <msg> - Enviar mensagem\n");
-	printf("    inbox             - Ver caixa de entrada\n");
+	printf("  \033[1mCommands\033[0m  -- just type to chat in your channel\n");
+	printf("  \033[36m  chat\033[0m\n");
+	printf("    <text>             message your current channel        (F9)\n");
+	printf("    /join #room        join or switch channel              (F10)\n");
+	printf("    /channels          list active channels                (F10)\n");
+	printf("    /who               who is in this channel              (F15)\n");
+	printf("  \033[36m  server\033[0m\n");
+	printf("    echo <text>        echo a message back\n");
+	printf("    info               server version / uptime / users\n");
+	printf("    list               list registered users\n");
+	printf("    send <user> <msg>  store a private message (mailbox)   (F5)\n");
+	printf("    inbox              read your stored messages           (F5)\n");
+	printf("  \033[36m  crypto\033[0m\n");
+	printf("    /rsa <text>        Toy RSA demo, character by character (F13)\n");
+	printf("    /debug             toggle the raw-ciphertext hex view  (F15)\n");
 	if (is_admin) {
-		printf("    approve <user>    - Aprovar registo (admin)\n");
-		printf("    delete <user>     - Apagar utilizador (admin)\n");
-		printf("    history           - Historico de mensagens (admin)\n");
-		printf("    /config           - Ver config cripto (admin, F14)\n");
-		printf("    /setcipher <m>    - caesar|xor p/ novas sessoes (F14)\n");
+		printf("  \033[36m  admin\033[0m\n");
+		printf("    /config            show all crypto parameters         (F14)\n");
+		printf("    /setcipher <m>     caesar | xor for new sessions      (F14)\n");
+		printf("    approve <user>     approve a pending registration     (F7)\n");
+		printf("    delete <user>      remove a user                      (F8)\n");
+		printf("    history            message history                    (F8)\n");
 	}
-	printf("    /join #canal      - Entrar/trocar de canal (F10)\n");
-	printf("    /channels         - Listar canais ativos (F10)\n");
-	printf("    /rsa <texto>      - Demonstrar Toy RSA (F13)\n");
-	printf("    /who              - Quem esta no canal (F15)\n");
-	printf("    /debug            - Ver trafego cifrado em hex (F15)\n");
-	printf("    <texto>           - Falar no canal em tempo real (F9)\n");
-	printf("    quit              - Sair\n");
+	printf("  \033[36m  session\033[0m\n");
+	printf("    quit               disconnect\n");
 	printf("  ================================================\n");
 
 	/* ---------- F9: real-time command + chat loop ----------
@@ -237,8 +243,8 @@ int main(int argc, char *argv[]) {
 			}
 			if (strcmp(line, "/debug") == 0) {       /* F15: client-local toggle */
 				debug_mode = !debug_mode;
-				printf("  [client] modo debug %s\n  C-cord > ",
-				       debug_mode ? "LIGADO (ve trafego cifrado)" : "desligado");
+				printf("  [client] debug mode %s\n  C-cord > ",
+				       debug_mode ? "ON (shows encrypted traffic)" : "off");
 				fflush(stdout);
 				continue;
 			}
@@ -262,7 +268,7 @@ int main(int argc, char *argv[]) {
 
 			n = read(fd, sock_buf + sock_len, (int)sizeof(sock_buf) - sock_len);
 			if (n <= 0) {
-				printf("\n  [client] servidor fechou a ligacao\n");
+				printf("\n  [client] server closed the connection\n");
 				break;
 			}
 			sock_len += n;
@@ -284,7 +290,7 @@ int main(int argc, char *argv[]) {
 				               (int)sizeof(plain) - 1, sess_key, sess_cipher);
 				if (m == -1) break;             /* wait for more bytes */
 				if (m == -2) {                  /* integrity failure: warn, skip */
-					printf("\r  \033[31m[client] integridade falhou; rejeitada\033[0m\n  C-cord > ");
+					printf("\r  \033[31m[client] integrity check failed; message rejected\033[0m\n  C-cord > ");
 					fflush(stdout);
 					continue;
 				}
@@ -466,6 +472,6 @@ void rtrim(char *s)
 
 void erro(char *msg)
 {
-	printf("Erro: %s\n", msg);
+	printf("Error: %s\n", msg);
 	exit(-1);
 }
